@@ -1,0 +1,15 @@
+# PC side: rig tools (capture, calibration, hardware test), offline processing and the simulator.
+# python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+numpy
+scipy
+opencv-contrib-python      # cv2 incl. aruco (calibration board)
+pyserial                   # talks to the Nano
+PyYAML
+open3d                     # point clouds: viewing, meshing, ICP
+pillow
+# simulator only
+moderngl                   # GPU renderer
+scikit-image
+# optional: shape fitting (tools/realshapes.py, sim prims)
+# cgal
+# (versions this was built with: numpy 2.5, scipy 1.18, opencv-contrib 5.0, open3d 0.20, moderngl 5.13)

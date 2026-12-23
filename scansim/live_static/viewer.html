@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Live Scan</title>
+<style>
+  :root { --bg:#111418; --panel:rgba(20,24,30,.82); --text:#e8eaed; --muted:#9aa3ad;
+          --l1:#e5484d; --l2:#f5a524; --l3:#c9d94c; --l4:#30a46c; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+              font:14px/1.35 -apple-system,system-ui,Segoe UI,Roboto,sans-serif; overflow:hidden; touch-action:none; }
+  canvas { display:block; }
+  #hud { position:fixed; top:max(10px,env(safe-area-inset-top)); left:10px; background:var(--panel);
+         padding:10px 12px; border-radius:10px; min-width:200px; pointer-events:none; }
+  #hud b { font-variant-numeric:tabular-nums; }
+  .row { display:flex; justify-content:space-between; gap:14px; }
+  .muted { color:var(--muted); }
+  #legend { display:flex; gap:8px; margin-top:8px; font-size:12px; }
+  #legend span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px;
+                         vertical-align:-1px; background:var(--c); }
+  #lost { position:fixed; top:40%; left:50%; transform:translate(-50%,-50%); background:var(--l1); color:#fff;
+          font-weight:700; font-size:28px; padding:14px 26px; border-radius:12px; display:none; letter-spacing:.5px;
+          box-shadow:0 6px 30px rgba(0,0,0,.5); text-align:center; }
+  #lost small { display:block; font-size:14px; font-weight:500; opacity:.9; }
+  #btns { position:fixed; right:10px; bottom:max(10px,env(safe-area-inset-bottom)); display:flex; gap:8px; }
+  button { background:var(--panel); color:var(--text); border:1px solid #39414b; border-radius:10px;
+           padding:12px 16px; font-size:15px; }
+  button.on { border-color:var(--l4); color:var(--l4); }
+  #gauges { position:fixed; left:50%; transform:translateX(-50%); bottom:max(70px,calc(env(safe-area-inset-bottom) + 60px));
+            display:flex; flex-direction:column; gap:8px; width:min(520px,calc(100vw - 20px)); pointer-events:none; }
+  .g { background:var(--panel); border-radius:10px; padding:8px 12px; }
+  .g .top { display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px; }
+  .g .top b { font-size:16px; font-variant-numeric:tabular-nums; }
+  .bar { position:relative; height:12px; border-radius:6px; overflow:hidden; display:flex; }
+  .bar i { display:block; height:100%; }
+  .mark { position:absolute; top:-3px; width:4px; height:18px; background:#fff; border-radius:2px; transform:translateX(-50%);
+          box-shadow:0 0 6px rgba(0,0,0,.8); transition:left .12s linear; }
+  .gw { position:relative; }
+  #conn { position:fixed; right:10px; top:max(10px,env(safe-area-inset-top)); font-size:12px; background:var(--panel);
+          padding:6px 10px; border-radius:8px; }
+</style>
+<script type="importmap">{ "imports": { "three": "./three.module.min.js" } }</script>
+</head>
+<body>
+<div id="hud">
+  <div class="row"><span class="muted">Frame</span><b id="frame">–</b></div>
+  <div class="row"><span class="muted">Tracking</span><b id="trk">–</b></div>
+  <div class="row"><span class="muted">Dots matched</span><b id="dots">–</b></div>
+  <div class="row"><span class="muted">Processing</span><b id="fps">–</b></div>
+  <div class="row"><span class="muted">Surface</span><b id="vox">–</b></div>
+  <div class="row"><span class="muted">Done (of seen)</span><b id="done">–</b></div>
+  <div class="row"><span class="muted">Pipes</span><b id="pipes">–</b></div>
+  <div id="legend">
+    <span style="--c:var(--l1)">1×</span><span style="--c:var(--l2)">3×</span>
+    <span style="--c:var(--l3)">6×</span><span style="--c:var(--l4)">12×+</span>
+  </div>
+</div>
+<div id="conn">connecting…</div>
+<div id="gauges">
+  <div class="g"><div class="top"><span class="muted">Distance</span><b id="distv">–</b></div>
+    <div class="gw"><div class="bar" id="distbar"></div><div class="mark" id="distm"></div></div></div>
+  <div class="g"><div class="top"><span class="muted">Sweep speed</span><b id="spdv">–</b></div>
+    <div class="gw"><div class="bar" id="spdbar"></div><div class="mark" id="spdm"></div></div></div>
+</div>
+<div id="lost">TRACKING LOST<small>slow down · back off · get dots in view</small></div>
+<div id="btns">
+  <button id="shapes" class="on">Shapes</button>
+  <button id="follow">Follow scanner</button>
+  <button id="reset">Reset view</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './OrbitControls.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x111418);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 1, 100000);
+camera.up.set(0, 0, 1);                          // scanner world is z-up
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+let dirty = true; const redraw = () => { dirty = true; };          // draw only when something changed: a phone redrawing 120x a second burns battery
+controls.addEventListener('change', redraw);
+
+const LV = [0xe5484d, 0xe5484d, 0xf5a524, 0xc9d94c, 0x30a46c].map(c => new THREE.Color(c));
+let cap = 1 << 18, n = 0, nLevels = 0, epoch = undefined;
+let pos = new Float32Array(cap * 3), col = new Float32Array(cap * 3);
+const geom = new THREE.BufferGeometry();
+const mat = new THREE.PointsMaterial({ size: 1, vertexColors: true, sizeAttenuation: true });
+const cloud = new THREE.Points(geom, mat);
+cloud.frustumCulled = false;
+scene.add(cloud);
+function attach() {
+  geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+}
+attach();
+function grow(need) {
+  if (need <= cap) return;
+  while (cap < need) cap *= 2;
+  const p2 = new Float32Array(cap * 3), c2 = new Float32Array(cap * 3);
+  p2.set(pos); c2.set(col); pos = p2; col = c2; attach();
+}
+
+// scanner: a small frustum pointing along its +z
+const scanner = new THREE.Group();
+scanner.matrixAutoUpdate = false;
+scene.add(scanner);
+let sc = 60;
+function buildScanner(s) {
+  scanner.clear();
+  const pts = [[0,0,0],[-s*.5,-s*.32,s],[0,0,0],[s*.5,-s*.32,s],[0,0,0],[s*.5,s*.32,s],[0,0,0],[-s*.5,s*.32,s],
+               [-s*.5,-s*.32,s],[s*.5,-s*.32,s],[s*.5,-s*.32,s],[s*.5,s*.32,s],[s*.5,s*.32,s],[-s*.5,s*.32,s],
+               [-s*.5,s*.32,s],[-s*.5,-s*.32,s]].flat();
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  scanner.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x6cb6ff })));
+}
+
+let bounds = null, follow = false;
+function resetView() {
+  if (!bounds) return;
+  const [lo, hi] = bounds, c = new THREE.Vector3((lo[0]+hi[0])/2, (lo[1]+hi[1])/2, (lo[2]+hi[2])/2);
+  const r = Math.hypot(hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2]);
+  controls.target.copy(c);
+  camera.position.set(c.x + r*0.9, c.y - r*1.1, c.z + r*0.8);
+  camera.near = r / 500; camera.far = r * 50; camera.updateProjectionMatrix(); redraw();
+}
+document.getElementById('reset').onclick = () => { follow = false; fbtn.classList.remove('on'); resetView(); };
+const fbtn = document.getElementById('follow');
+fbtn.onclick = () => { follow = !follow; fbtn.classList.toggle('on', follow); redraw(); };
+
+const $ = id => document.getElementById(id);
+const RED = 'var(--l1)', YEL = 'var(--l2)', GRN = 'var(--l4)';
+// zones as [fraction of bar width, colour]
+function paint(bar, zones) { $(bar).innerHTML = zones.map(([w, c]) => `<i style="width:${w*100}%;background:${c}"></i>`).join(''); }
+// distance bar spans 0.5x..1.5x of the target: red | yellow | green (+-15%) | yellow | red (+-30%)
+paint('distbar', [[.2, RED], [.15, YEL], [.3, GRN], [.15, YEL], [.2, RED]]);
+// speed bar spans 0..2.5x of the ok speed: green to 1x, yellow to 2x, red beyond
+paint('spdbar', [[.4, GRN], [.4, YEL], [.2, RED]]);
+function gauge(id, frac, colour, text) {
+  $(id + 'm').style.left = (Math.max(0, Math.min(1, frac)) * 100) + '%';
+  $(id + 'v').textContent = text; $(id + 'v').style.color = colour;
+}
+let fails = 0, lastPose = '', wait = 150;
+async function poll() {
+  if (document.hidden) { setTimeout(poll, 1000); return; }          // app in the background: don't ask (the scanner then rests the cameras)
+  try {
+    const st = await (await fetch('status', { cache: 'no-store' })).json();
+    const busy = st.state === 'scanning' || st.state === 'finishing'; wait = busy ? 150 : 700;
+    if (!bounds) {
+      bounds = st.bounds; mat.size = st.voxel_mm * 1.6;
+      sc = Math.max(20, Math.hypot(...bounds[1].map((h, i) => h - bounds[0][i])) * 0.06); buildScanner(sc);
+      resetView();
+    }
+    // real scanner (tools/dottrack.py): the map/poses got corrected -> the server rebuilt its voxels: start over
+    const epochNew = st.epoch !== undefined && st.epoch !== epoch;
+    if (epochNew) { epoch = st.epoch; n = 0; nLevels = 0; geom.setDrawRange(0, 0); }
+    const fetchNew = busy || st.voxels === undefined || st.voxels !== n || epochNew;
+    const vb = fetchNew ? await (await fetch('voxels?since=' + n, { cache: 'no-store' })).arrayBuffer() : new ArrayBuffer(4);
+    const k = new Uint32Array(vb, 0, 1)[0];
+    if (k) {
+      grow(n + k);
+      const v = new Float32Array(vb, 4, k * 3);
+      pos.set(v, n * 3);
+      for (let i = n; i < n + k; i++) { col[i*3] = LV[1].r; col[i*3+1] = LV[1].g; col[i*3+2] = LV[1].b; }
+      n += k;
+      geom.attributes.position.needsUpdate = true;
+    }
+    const lb = fetchNew ? await (await fetch('levels?since=' + nLevels, { cache: 'no-store' })).arrayBuffer() : new ArrayBuffer(4);
+    const m = new Uint32Array(lb, 0, 1)[0];
+    if (m) {
+      const a = new Uint32Array(lb, 4, m * 2);
+      for (let j = 0; j < m; j++) { const i = a[2*j], c = LV[Math.min(a[2*j+1], 4)];
+        if (i < n) { col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b; } }
+      nLevels += m;
+    }
+    if (k || m) { geom.attributes.color.needsUpdate = true; redraw(); }
+    geom.setDrawRange(0, n);
+    const T = st.pose; const pk = JSON.stringify(T); if (pk !== lastPose) { lastPose = pk; redraw(); }
+    scanner.matrix.set(...T[0], ...T[1], ...T[2], ...T[3]);
+    if (follow) {
+      const p = new THREE.Vector3(T[0][3], T[1][3], T[2][3]);
+      const ax = new THREE.Vector3(T[0][2], T[1][2], T[2][2]);
+      const tgt = p.clone().addScaledVector(ax, sc * 4);
+      controls.target.lerp(tgt, 0.3);
+      camera.position.lerp(p.clone().addScaledVector(ax, -sc * 1.5).add(new THREE.Vector3(0, 0, sc)), 0.3);
+    }
+    $('frame').textContent = `${st.frame} / ${st.frames}` + (st.state === 'done' ? ' ✓' : '');
+    $('trk').textContent = `${st.tracking ? 'OK' : 'LOST'} · ${(st.ok_frac*100).toFixed(1)}%`;
+    $('trk').style.color = st.tracking ? 'var(--l4)' : 'var(--l1)';
+    $('dots').textContent = st.matches;
+    $('fps').textContent = `${st.fps_done} / ${st.fps_in} fps` + (st.dropped ? ` · ${st.dropped} skipped` : '');
+    $('vox').textContent = `${(n/1000).toFixed(0)}k voxels @ ${st.voxel_mm} mm`;
+    $('lost').style.display = (st.state === 'scanning' && !st.tracking && st.lost_for > 3) ? 'block' : 'none';
+    $('done').textContent = `${st.done_pct}%`;
+    if (st.dist_mm != null) {
+      const r = st.dist_mm / st.dist_target, e = Math.abs(r - 1);
+      const c = e <= .15 ? GRN : e <= .3 ? YEL : RED;
+      const word = e <= .15 ? 'good' : (r < 1 ? 'too close' : 'too far');
+      gauge('dist', r - 0.5, c, `${st.dist_mm} mm · ${word}`);
+    }
+    { const r = st.speed_mm_s / st.speed_ok;
+      const c = r <= 1 ? GRN : r <= 2 ? YEL : RED;
+      const word = r <= 1 ? 'good' : r <= 2 ? 'a bit fast' : 'too fast';
+      gauge('spd', r / 2.5, c, `${st.speed_mm_s} mm/s · ${word}`); }
+    $('conn').textContent = st.state; fails = 0;
+  } catch (e) {
+    if (++fails > 2) $('conn').textContent = 'reconnecting…';
+  }
+  setTimeout(poll, wait);
+}
+poll();
+
+// live shapes: each detected cylinder as a see-through tube, coloured by how far around it has been scanned
+// (< 120 deg: radius unreliable -> "go around this"; 120-200: ok; > 200: solid)
+const shapeGrp = new THREE.Group();
+scene.add(shapeGrp);
+let shapeVer = -1, showShapes = true;
+const ARC = [[120, 0xe5484d, 0.55], [200, 0xf5a524, 0.35], [361, 0x30a46c, 0.25]];
+const UP = new THREE.Vector3(0, 1, 0);
+$('shapes').onclick = () => { showShapes = !showShapes; $('shapes').classList.toggle('on', showShapes); shapeGrp.visible = showShapes; redraw(); };
+async function pollShapes() {
+  if (document.hidden || $('shapes').style.display === 'none') { setTimeout(pollShapes, 5000); return; }
+  try {
+    const sh = await (await fetch('shapes', { cache: 'no-store' })).json();
+    if (sh.ver !== shapeVer) {
+      shapeVer = sh.ver;
+      shapeGrp.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
+      shapeGrp.clear(); redraw();
+      let bad = 0;
+      for (const c of sh.cyl) {
+        const [lim, colr, op] = ARC.find(z => c.arc < z[0]);
+        if (c.arc < 120) bad++;
+        const g = new THREE.CylinderGeometry(c.r, c.r, c.len, 28, 1, true);
+        const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: colr, transparent: true, opacity: op,
+                                                                  side: THREE.DoubleSide, depthWrite: false }));
+        const a = new THREE.Vector3(...c.a);
+        m.quaternion.setFromUnitVectors(UP, a);
+        m.position.set(...c.p).addScaledVector(a, c.len / 2);
+        shapeGrp.add(m);
+      }
+      $('pipes').textContent = sh.cyl.length ? `${sh.cyl.length}` + (bad ? ` · ${bad} go around` : ' · all good') : 'none yet';
+      $('pipes').style.color = bad ? 'var(--l1)' : 'var(--l4)';
+    }
+  } catch (e) {}
+  setTimeout(pollShapes, 2000);
+}
+pollShapes();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); redraw();
+});
+renderer.setAnimationLoop(() => { if (document.hidden) return; controls.update(); if (dirty) { dirty = false; renderer.render(scene, camera); } });
+</script>
+</body>
+</html>

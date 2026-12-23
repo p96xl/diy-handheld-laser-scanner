@@ -1,0 +1,15 @@
+# Long-range rig for big objects (car / cow sized): ~0.6 mm per pixel at 700 mm, view ~750 x 470 mm.
+# Use with: --config config/rigs/large.yaml   (trajectory.mode=cover recommended)
+camera:
+  focal_mm: 3.6
+rig:
+  baseline_mm: 260
+  converge_mm: 700
+  laser_fwhm_mm: 1.0
+  laser_focus_mm: auto
+  laser_rayleigh_mm: 300
+scene:
+  dots:
+    diameter_mm: 10
+lighting:
+  led_ref_mm: auto        # brighter ring light, rated for 700 mm

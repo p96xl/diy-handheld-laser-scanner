@@ -1,0 +1,11 @@
+.venv/
+runs/
+__pycache__/
+native/bin/
+.pytest_cache/
+models/*
+!models/resolution_part.*
+tools/camprobe_out/
+hardware/*.stp
+*.keystore
+*.pem

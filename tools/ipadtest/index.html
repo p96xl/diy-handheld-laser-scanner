@@ -1,0 +1,127 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scanner iPad test</title><style>
+:root{color-scheme:dark}body{font:17px/1.45 -apple-system,system-ui,sans-serif;background:#14171a;color:#e8eaed;margin:0 auto;max-width:1000px;padding:20px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:20px;margin:0 0 6px}section{background:#1e2327;border-radius:12px;padding:16px;margin:16px 0}
+p{margin:6px 0;color:#b4bcc4}button{font:600 17px system-ui;padding:12px 18px;border:0;border-radius:10px;background:#2f7de1;color:#fff}
+button:disabled{opacity:.45}#vids{display:flex;gap:10px;flex-wrap:wrap}#vids figure{flex:1 1 300px;margin:8px 0}video,canvas{width:100%;background:#000;border-radius:8px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monospace;margin:10px 0 0}.ok{color:#6fd08c}.bad{color:#ff8a80}</style></head><body>
+<h1>Scanner iPad test</h1><p>Results also get sent to the PC.</p>
+<section><h2>1. USB cameras through the hub</h2>
+<p>Plug the hub into the iPad with one or both cameras on it, then tap Start and allow the camera. Takes about 15 seconds with one camera, 45 with two. Keep this page open.</p>
+<button id="bc">Start camera test</button><div id="vids"></div><pre id="lc"></pre></section>
+<section><h2>2. Point cloud speed</h2><p>Runs real frames from your last car scan. No cameras needed.</p>
+<button id="bs">Start speed test</button><canvas id="cv" width="960" height="540" hidden></canvas><pre id="ls"></pre></section>
+<script>
+"use strict";
+const $=i=>document.getElementById(i),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function logger(el){const lines=[];return{lines,add(s,c){lines.push(s);const d=document.createElement("div");d.textContent=s;if(c)d.className=c;el.append(d)},clear(){lines.length=0;el.textContent=""}}}
+async function send(r,L){r.ua=navigator.userAgent;r.when=new Date().toISOString();r.lines=L.lines;
+ try{const q=await fetch("/report",{method:"POST",body:JSON.stringify(r)});L.add(q.ok?"Sent to the PC.":"The PC refused the result.")}catch(e){L.add("Could not reach the PC: "+e.message,"bad")}}
+// ------------------------------------------------------------ cameras
+const BUILTIN=/front|back|rear|facetime|built|ultra|telephoto|dual|triple|true ?depth|desk view|center stage/i;
+async function openCam(d){
+ const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{deviceId:{exact:d.deviceId},width:{ideal:1280},height:{ideal:800},frameRate:{ideal:120}}});
+ const t=s.getVideoTracks()[0],v=document.createElement("video"),fig=document.createElement("figure"),c=document.createElement("figcaption");
+ v.muted=true;v.playsInline=true;v.srcObject=s;c.textContent=d.label||"camera";fig.append(v,c);$("vids").append(fig);
+ const o={s,t,v,fig,n:0,p0:null,p1:0,last:0,gap:0,ended:false,mutes:0};
+ t.addEventListener("ended",()=>o.ended=true);t.addEventListener("mute",()=>o.mutes++);
+ await Promise.race([v.play().catch(()=>{}),sleep(4000)]);
+ const cb=(now,m)=>{if(o.last)o.gap=Math.max(o.gap,now-o.last);o.last=now;o.n++;if(o.p0===null)o.p0=m.presentedFrames;o.p1=m.presentedFrames;if(!o.closed)v.requestVideoFrameCallback(cb)};
+ if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(cb);return o}
+function closeCam(o){o.closed=true;o.t.stop();o.v.srcObject=null;o.fig.remove()}
+function bright(v){if(!v.videoWidth)return null;const c=document.createElement("canvas");c.width=160;c.height=100;const x=c.getContext("2d",{willReadFrequently:true});x.drawImage(v,0,0,160,100);
+ const d=x.getImageData(0,0,160,100).data;let s=0;for(let i=0;i<d.length;i+=4)s+=d[i];return s/16000}
+async function measure(cams,sec){for(const o of cams){o.n=0;o.p0=null;o.gap=0;o.last=0}const t0=performance.now();await sleep(sec*1000);const T=(performance.now()-t0)/1000;
+ return cams.map(o=>({fps:+((o.p0===null?0:o.p1-o.p0+1)/T).toFixed(1),worst_gap_ms:Math.round(o.last?Math.max(o.gap,performance.now()-o.last):T*1000),ended:o.ended,mutes:o.mutes,w:o.v.videoWidth,h:o.v.videoHeight,brightness:bright(o.v)}))}
+async function camTest(){
+ const L=logger($("lc"));L.clear();$("lc").textContent="";$("vids").textContent="";const rep={test:"cameras",single:[],both:null,secure:isSecureContext};let open=[];
+ try{
+  if(!navigator.mediaDevices)throw new Error("no camera access on this page (needs the https:// address)");
+  const first=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+  let dev=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="videoinput");first.getTracks().forEach(t=>t.stop());await sleep(500);
+  rep.devices=dev.map(d=>d.label);L.add("Cameras Safari can see: "+(rep.devices.join(", ")||"none"));
+  const usb=dev.filter(d=>!BUILTIN.test(d.label));
+  if(location.search.includes("dup")&&usb.length===1)usb.push(usb[0]);   // page self-test with one fake camera
+  L.add(`USB cameras found: ${usb.length}`,usb.length?"ok":"bad");
+  for(const d of usb){const r={label:d.label};rep.single.push(r);
+   try{const o=await openCam(d);open=[o];await sleep(1500);r.settings=o.t.getSettings();delete r.settings.deviceId;delete r.settings.groupId;
+    r.caps=o.t.getCapabilities?o.t.getCapabilities():{};delete r.caps.deviceId;delete r.caps.groupId;r.run=(await measure([o],5))[0];
+    L.add(`${d.label}: ${r.run.w}x${r.run.h}, ${r.run.fps} fps shown`,r.run.fps>5?"ok":"bad");
+    const man=(r.caps.exposureMode||[]).includes("manual")&&!!r.caps.exposureTime;r.manual_exposure=false;
+    if(man){try{const b0=bright(o.v);await o.t.applyConstraints({advanced:[{exposureMode:"manual",exposureTime:Math.max(9,r.caps.exposureTime.min||0)}]});await sleep(1500);
+      const s=o.t.getSettings();r.exposure_after={mode:s.exposureMode,time:s.exposureTime,before:b0,after:bright(o.v)};r.manual_exposure=s.exposureMode==="manual"&&s.exposureTime<=10}catch(e){r.exposure_error=String(e)}}
+    L.add(`  manual exposure: ${r.manual_exposure?"yes, short exposure accepted":man?"offered, but setting it failed":"not offered"}`,r.manual_exposure?"ok":"bad");
+    closeCam(o)}catch(e){r.error=String(e);open.forEach(closeCam);L.add(`${d.label}: failed (${e.name}: ${e.message})`,"bad")}open=[];await sleep(500)}
+  if(usb.length===1)L.add("Only one USB camera, so the both-at-once test was skipped.");
+  if(usb.length>=2){L.add("Now both at once for 20 seconds...");
+   try{for(const d of usb.slice(0,2))open.push(await openCam(d));await sleep(1500);rep.both=await measure(open,20);
+    rep.both.forEach((r,i)=>L.add(`  camera ${i+1}: ${r.fps} fps shown, longest pause ${r.worst_gap_ms} ms${r.ended?", DISCONNECTED":""}${r.mutes?`, paused by iPadOS ${r.mutes}x`:""}`,r.fps>5&&!r.ended?"ok":"bad"));
+    const good=rep.both.every(r=>r.fps>5&&!r.ended&&r.worst_gap_ms<1000);rep.both_ok=good;L.add(good?"Both cameras ran at the same time.":"Both at once did NOT work properly.",good?"ok":"bad")}
+   catch(e){rep.both_error=String(e);rep.both_ok=false;L.add(`Both at once failed (${e.name}: ${e.message})`,"bad")}}
+ }catch(e){rep.error=String(e);L.add(`Stopped: ${e.name}: ${e.message}`,"bad")}
+ open.forEach(closeCam);await send(rep,L)}
+// ------------------------------------------------------------ speed (same steps as realscan.py / dottrack.py)
+function makeKernel(M,bin){const W=M.W,H=M.H,N=W*H,out={},rect=[new Uint8Array(N),new Uint8Array(N)],seen=new Uint8Array(N),stack=new Int32Array(N),blur=new Uint8Array(W);
+ const maps=["A","B"].map(k=>[new Int16Array(bin.slice(M.maps[k][0][0],M.maps[k][0][0]+M.maps[k][0][1])),new Uint16Array(bin.slice(M.maps[k][1][0],M.maps[k][1][0]+M.maps[k][1][1]))]);
+ const wt=new Int32Array(4096);for(let i=0;i<1024;i++){const x=i&31,y=i>>5;wt[i*4]=(32-x)*(32-y);wt[i*4+1]=x*(32-y);wt[i*4+2]=(32-x)*y;wt[i*4+3]=x*y}
+ out.gray=(rgba,g)=>{for(let i=0,j=0;i<N;i++,j+=4)g[i]=rgba[j]};
+ out.remap=(g,c)=>{const[a,b]=maps[c],r=rect[c];for(let i=0;i<N;i++){const x=a[2*i],y=a[2*i+1],f=(b[i]&1023)*4;
+   if(x>=0&&y>=0&&x<W-1&&y<H-1){const p=y*W+x;r[i]=(g[p]*wt[f]+g[p+1]*wt[f+1]+g[p+W]*wt[f+2]+g[p+W+1]*wt[f+3]+512)>>10}
+   else{const G=(X,Y)=>X>=0&&Y>=0&&X<W&&Y<H?g[Y*W+X]:0;r[i]=(G(x,y)*wt[f]+G(x+1,y)*wt[f+1]+G(x,y+1)*wt[f+2]+G(x+1,y+1)*wt[f+3]+512)>>10}}return r};
+ out.dots=g=>{const S=M.seg,R0=M.ring[0],R1=M.ring[1],res=[],touched=[];
+  for(let i=0;i<N;i++){if(g[i]<=S||seen[i])continue;let sp=0,x0=W,x1=0,y0=H,y1=0,mx=0;const px=[];stack[sp++]=i;seen[i]=1;
+   while(sp){const p=stack[--sp],x=p%W,y=(p-x)/W;px.push(p);if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(g[p]>mx)mx=g[p];
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W||Y>=H)continue;const q=Y*W+X;if(!seen[q]&&g[q]>S){seen[q]=1;stack[sp++]=q}}}
+   for(const p of px)touched.push(p);const w=x1-x0+1,h=y1-y0+1,ar=px.length;
+   if(ar<M.area[0]||ar>M.area[1]||ar/(w*h)<.45||!(w/h>.33&&w/h<3)||mx<M.peak)continue;
+   if(x0<R1||y0<R1||x0+w+R1>W||y0+h+R1>H)continue;
+   const ww=w+2*R1,hh=h+2*R1,inn=new Uint8Array(ww*hh);let sx=0,sy=0,sw=0;
+   for(const p of px){const x=p%W,y=(p-x)/W,v=g[p]-S;sx+=v*x;sy+=v*y;sw+=v;const cx=x-x0+R1,cy=y-y0+R1;
+    for(let yy=Math.max(0,cy-R0);yy<=Math.min(hh-1,cy+R0);yy++)inn.fill(1,yy*ww+Math.max(0,cx-R0),yy*ww+Math.min(ww-1,cx+R0)+1)}
+   let bad=0;for(let yy=0;yy<hh;yy++)for(let xx=0;xx<ww;xx++)if(!inn[yy*ww+xx]&&g[(y0-R1+yy)*W+x0-R1+xx]>S)bad++;
+   if(bad<=M.ring_max)res.push([sx/sw,sy/sw])}
+  for(const p of touched)seen[p]=0;return res};
+ out.peaks=(r,th)=>{const rows=new Array(H);for(let y=0;y<H;y++){const o=y*W;let any=0;for(let x=0;x<W;x++)if(r[o+x]>=th){any=1;break}if(!any)continue;
+   for(let x=0;x<W;x++){const a=x>1?x-2:2-x,b=x>0?x-1:1,d=x<W-1?x+1:W-2,e=x<W-2?x+2:2*W-4-x;blur[x]=(r[o+a]+4*r[o+b]+6*r[o+x]+4*r[o+d]+r[o+e]+8)>>4}
+   const P=[];for(let x=2;x<W-2;x++){const v=blur[x];if(v<th)continue;let m=1;for(let k=Math.max(0,x-4);k<=Math.min(W-1,x+4);k++)if(blur[k]>v){m=0;break}if(!m)continue;
+    let mn=255;for(let k=-2;k<=2;k++)mn=Math.min(mn,blur[x+k]);let s=0,q=0;for(let k=-2;k<=2;k++){const t=blur[x+k]-mn;s+=t;q+=t*k}P.push([x+q/Math.max(s,1e-6),v])}
+   if(!P.length)continue;P.sort((a,b)=>a[0]-b[0]);const close=[];for(let i=0;i+1<P.length;i++)close.push(P[i+1][0]-P[i][0]<12);
+   const keep=P.map(()=>true);for(let i=0;i<close.length;i++)if(close[i]){if(P[i+1][1]>P[i][1])keep[i]=false;else{keep[i+1]=false;P[i+1]=P[i].slice();
+     keep[i]=false;keep[i+1]=true}}
+   rows[y]=P.filter((_,i)=>keep[i]).map(p=>p[0])}return rows};
+ out.points=(ra,rb,delta)=>{const Q=M.Q,dmin=M.f*M.base/M.z[1],dmax=M.f*M.base/M.z[0],sh=M.f*delta,res=[];let B=rb;
+  if(delta){B=new Array(H);for(let y=0;y<H;y++)if(rb[y]){const Y=Math.round(y+sh);if(Y>=0&&Y<H)B[Y]=rb[y]}}
+  for(let y=0;y<H;y++){const a=ra[y],b=B[y];if(!a||!b||a.length!==b.length||a.length>4)continue;
+   for(let i=0;i<a.length;i++){const d=a[i]-b[i],s=d*M.sign;if(!(s>dmin&&s<dmax))continue;const q=k=>Q[k][0]*a[i]+Q[k][1]*y+Q[k][2]*d+Q[k][3],w=q(3);res.push([q(0)/w,q(1)/w,q(2)/w])}}
+  if(res.length){const z=res.map(p=>p[2]).sort((p,q)=>p-q);if(z[z.length>>1]<0)for(const p of res){p[0]*=-1;p[1]*=-1;p[2]*=-1}}return res};
+ return out}
+function planeKeep(P,pl){if(!pl.length||!P.length)return P;let best=[];for(const[n,c]of pl){const k=P.filter(p=>Math.abs(p[0]*n[0]+p[1]*n[1]+p[2]*n[2]-c)<1);if(k.length>best.length)best=k}return best}
+function draw(cloud){const c=$("cv"),x=c.getContext("2d");c.hidden=false;x.fillStyle="#0b0d0f";x.fillRect(0,0,c.width,c.height);if(!cloud.length)return;
+ const q=(k,f)=>{const s=cloud.map(p=>p[k]).sort((a,b)=>a-b);return s[Math.floor(f*(s.length-1))]},b=[0,1,2].map(k=>[q(k,.01),q(k,.99)]);
+ const s=Math.min(c.width/(b[0][1]-b[0][0]),c.height/(b[1][1]-b[1][0]))*.92,mx=(b[0][0]+b[0][1])/2,my=(b[1][0]+b[1][1])/2;
+ for(const p of cloud){const t=Math.min(1,Math.max(0,(p[2]-b[2][0])/(b[2][1]-b[2][0]||1)));x.fillStyle=`hsl(${200-160*t} 80% 60%)`;x.fillRect(c.width/2+(p[0]-mx)*s,c.height/2+(p[1]-my)*s,1.5,1.5)}}
+async function speedTest(){const L=logger($("ls"));L.clear();$("ls").textContent="";const rep={test:"speed"};
+ try{L.add("Loading frames...");const M=await(await fetch("/bundle.json")).json(),bin=await(await fetch("/bundle.bin")).arrayBuffer();if(bin.byteLength!==M.size)throw new Error("incomplete download");
+  const K=makeKernel(M,bin),W=M.W,H=M.H,cv=document.createElement("canvas");cv.width=W;cv.height=H;const cx=cv.getContext("2d",{willReadFrequently:true}),g=[new Uint8Array(W*H),new Uint8Array(W*H)];
+  const pass=async()=>{const t={decode:0,dots:0,laser:0},o={cloud:[],nl:0,nd:0,dotOK:0,pts:0,ref:0,err:[],per:[]};
+   for(const[i,f]of M.frames.entries()){const s0=performance.now();for(const c of[0,1]){const e=c?f.b:f.a,bm=await createImageBitmap(new Blob([new Uint8Array(bin,e[0],e[1])],{type:"image/jpeg"}));cx.drawImage(bm,0,0);bm.close();K.gray(cx.getImageData(0,0,W,H).data,g[c])}
+    const s1=performance.now(),d=[K.dots(g[0]),K.dots(g[1])],s2=performance.now();o.nd+=2;for(const c of[0,1])if(d[c].length===f.dots[c])o.dotOK++;
+    if(f.kind==="laser"){const a=K.peaks(K.remap(g[0],0),M.thresh),b=K.peaks(K.remap(g[1],1),M.thresh);let P=K.points(a,b,f.delta);o.nl++;o.pts+=P.length;o.ref+=f.pts;
+     if(P.length&&f.pts){const m=[0,1,2].map(k=>P.reduce((s,p)=>s+p[k],0)/P.length);o.err.push(Math.hypot(...m.map((v,k)=>v-f.mean[k])))}
+     P=planeKeep(P,M.planes);if(f.T)for(const p of P)o.cloud.push([0,1,2].map(k=>f.T[k][0]*p[0]+f.T[k][1]*p[1]+f.T[k][2]*p[2]+f.T[k][3]))}
+    const s3=performance.now();t.decode+=s1-s0;t.dots+=s2-s1;t.laser+=s3-s2;o.per.push(s3-s0);if(i%20===19)await sleep(0)}
+   o.t=t;return o};
+  L.add("Warming up...");await pass();L.add(`Timing ${M.frames.length} frame pairs, 3 times...`);const R=[];for(let i=0;i<3;i++)R.push(await pass());
+  const n=M.frames.length,ms=R.map(r=>(r.t.decode+r.t.dots+r.t.laser)/n).sort((a,b)=>a-b),r=R[2],mid=ms[1];r.err.sort((a,b)=>a-b);r.per.sort((a,b)=>a-b);
+  Object.assign(rep,{pairs:n,ms_per_pair:ms,fps:1000/mid,decode_ms:r.t.decode/n,dots_ms:r.t.dots/n,laser_ms_per_laser_pair:r.t.laser/r.nl,p95_ms:r.per[Math.floor(.95*n)],pc_ms:M.pc_ms,points:r.pts,points_pc:r.ref,dots_same:r.dotOK/r.nd,centre_err_mm_median:r.err[r.err.length>>1],centre_err_mm_max:r.err.at(-1),cloud:r.cloud.length});
+  const fast=1000/mid>=50;L.add(`Speed: ${(1000/mid).toFixed(0)} frame pairs per second (the scanner makes 50)`,fast?"ok":"bad");
+  L.add(`  ${mid.toFixed(1)} ms per pair: loading images ${rep.decode_ms.toFixed(1)}, dots ${rep.dots_ms.toFixed(1)}, laser lines and points ${(r.t.laser/n).toFixed(1)}. PC, 1 core: ${M.pc_ms.toFixed(1)} ms`);
+  const pd=Math.abs(r.pts/r.ref-1),same=pd<.02&&rep.dots_same>.97&&rep.centre_err_mm_median<.1;rep.same_as_pc=same;
+  L.add(`Same answers as the PC: ${same?"yes":"NO"} (points ${r.pts} vs ${r.ref}, dot counts match ${(100*rep.dots_same).toFixed(1)}%, typical offset ${rep.centre_err_mm_median.toFixed(3)} mm)`,same?"ok":"bad");
+  L.add("Not included: working out the scanner's position. The picture uses the PC's positions.");draw(r.cloud)
+ }catch(e){rep.error=String(e);L.add(`Stopped: ${e.name}: ${e.message}`,"bad")}await send(rep,L)}
+let busy=false;async function run(f){if(busy)return;busy=true;$("bc").disabled=$("bs").disabled=true;let wl=null;try{wl=await navigator.wakeLock?.request("screen")}catch(e){}
+ try{await f()}finally{try{await wl?.release()}catch(e){}busy=false;$("bc").disabled=$("bs").disabled=false}}
+$("bc").onclick=()=>run(camTest);$("bs").onclick=()=>run(speedTest);
+if(location.search.includes("auto"))(async()=>{if(!location.search.includes("dup"))await run(speedTest);await run(camTest);document.title="DONE"})();
+</script></body></html>

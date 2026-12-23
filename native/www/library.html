@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Past scans</title>
+<style>
+  :root { --bg:#111418; --panel:rgba(20,24,30,.88); --text:#e8eaed; --muted:#9aa3ad; --line:#39414b; --red:#e5484d; --green:#30a46c; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:15px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif; }
+  button,a.btn { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font-size:15px; text-decoration:none; display:inline-block; }
+  button:disabled { opacity:.5; }
+  #list { max-width:720px; margin:0 auto; padding:max(14px,env(safe-area-inset-top)) 12px 30px; }
+  #list h1 { font-size:22px; margin:6px 0 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .card { background:#1a1f26; border:1px solid #262d36; border-radius:12px; padding:12px 14px; margin:10px 0; display:flex; gap:12px; align-items:center; }
+  .card .info { flex:1; min-width:0; }
+  .card .when { font-weight:600; font-size:16px; }
+  .card .meta { color:var(--muted); font-size:13px; margin-top:2px; }
+  .card .del { border-color:#5a2a2d; color:#ff9a9d; padding:10px 12px; }
+  #empty { color:var(--muted); text-align:center; margin-top:40px; }
+  #view { position:fixed; inset:0; display:none; }
+  #view.on { display:block; }
+  #top { position:fixed; top:max(10px,env(safe-area-inset-top)); left:10px; right:10px; display:flex; gap:8px; align-items:center; z-index:2; }
+  #title { background:var(--panel); border-radius:10px; padding:9px 12px; font-size:14px; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #tools { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); left:10px; right:10px; display:flex; gap:8px; justify-content:center; flex-wrap:wrap; z-index:2; }
+  #msg { position:fixed; top:45%; left:50%; transform:translate(-50%,-50%); background:var(--panel); padding:12px 18px; border-radius:10px; display:none; z-index:3; }
+  canvas { display:block; touch-action:none; }
+</style>
+<script type="importmap">{ "imports": { "three": "./three.module.min.js" } }</script>
+</head>
+<body>
+<div id="list">
+  <h1>Past scans <a class="btn" href="./">Scanner</a></h1>
+  <div id="cards"></div>
+  <div id="empty" hidden>No saved scans yet.</div>
+</div>
+<div id="view">
+  <div id="top"><button id="back">&#8592; List</button><div id="title"></div></div>
+  <div id="tools"><button id="smaller">Dots &#8722;</button><button id="bigger">Dots +</button><button id="color">Colour: height</button><button id="reset">Reset view</button></div>
+</div>
+<div id="msg"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './OrbitControls.js';
+const $ = id => document.getElementById(id);
+const msg = t => { $('msg').textContent = t || ''; $('msg').style.display = t ? 'block' : 'none'; };
+
+// scan_20261221_214045 -> "Sun 21 Dec, 21:40"
+function when(name) {
+  const m = /^scan_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)/.exec(name); if (!m) return name;
+  const d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
+  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+function meta(s) {
+  const out = [];
+  if (s.points >= 0) out.push(s.points >= 1e6 ? (s.points / 1e6).toFixed(1) + 'M points' : Math.round(s.points / 1e3) + 'k points');
+  const t = /in ([\d.]+) s/.exec(s.summary), k = /tracked \d+ \(([\d.]+)%\)/.exec(s.summary);
+  if (t) { const sec = Math.round(+t[1]); out.push(sec >= 60 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${sec} s`); }
+  if (k) out.push(k[1] + '% tracked');
+  if (s.points < 0) out.push(s.busy ? 'scanning now' : 'no cloud saved');
+  return out.join(' · ');
+}
+
+async function list() {
+  let v = [];
+  try { v = await (await fetch('scans', { cache: 'no-store' })).json(); } catch (e) { msg('Can\'t reach the scanner'); return; }
+  msg(''); $('empty').hidden = v.length > 0;
+  $('cards').replaceChildren(...v.map(s => {
+    const c = document.createElement('div'); c.className = 'card';
+    c.innerHTML = `<div class="info"><div class="when"></div><div class="meta"></div></div>`;
+    c.querySelector('.when').textContent = when(s.name); c.querySelector('.meta').textContent = meta(s);
+    const open = document.createElement('button'); open.textContent = 'View'; open.disabled = s.points <= 0 || s.busy; open.onclick = () => show(s);
+    const del = document.createElement('button'); del.textContent = 'Delete'; del.className = 'del'; del.disabled = s.busy;
+    del.onclick = async () => {
+      if (!confirm(`Delete the scan from ${when(s.name)}? Its cloud and all its recorded images are removed from the phone.`)) return;
+      msg('Deleting…');
+      try { await fetch(`cmd?do=delete&v=${encodeURIComponent(s.name)}`, { method: 'POST', headers: { 'X-Scanner': '1' } }); } catch (e) {}
+      for (let i = 0; i < 40; i++) { await new Promise(r => setTimeout(r, 500)); const now = await (await fetch('scans', { cache: 'no-store' })).json(); if (!now.some(x => x.name === s.name)) break; }
+      list();
+    };
+    c.append(open, del); return c;
+  }));
+}
+
+// ---- 3D view: drawn only when something changes
+let renderer, scene, camera, controls, pts, dirty = true, size = 1.2, colorMode = 0, data = null;
+const redraw = () => { dirty = true; };
+function setup() {
+  renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'low-power' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight); $('view').prepend(renderer.domElement);
+  scene = new THREE.Scene(); scene.background = new THREE.Color(0x111418);
+  camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 1, 1e5); camera.up.set(0, 0, 1);
+  controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.addEventListener('change', redraw);
+  addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); redraw(); });
+  renderer.setAnimationLoop(() => { if (!$('view').classList.contains('on') || document.hidden) return; controls.update(); if (dirty) { dirty = false; renderer.render(scene, camera); } });
+}
+function pct(a, p) { const s = Float32Array.from(a).sort(); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; }
+const RAMP = [[0, [.19, .35, .85]], [.25, [.1, .7, .85]], [.5, [.2, .75, .35]], [.75, [.95, .8, .2]], [1, [.9, .3, .25]]];
+function ramp(t) { t = Math.max(0, Math.min(1, t)); for (let i = 1; i < RAMP.length; i++) if (t <= RAMP[i][0]) { const [a, ca] = RAMP[i - 1], [b, cb] = RAMP[i], f = (t - a) / (b - a); return ca.map((x, k) => x + f * (cb[k] - x)); } return RAMP[RAMP.length - 1][1]; }
+function paint() {
+  const { pos, n, z0, z1 } = data, col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { const t = (pos[3 * i + 2] - z0) / (z1 - z0 || 1); const c = colorMode ? [.55 + .4 * t, .58 + .4 * t, .62 + .38 * t] : ramp(t); col[3 * i] = c[0]; col[3 * i + 1] = c[1]; col[3 * i + 2] = c[2]; }
+  pts.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3)); $('color').textContent = colorMode ? 'Colour: plain' : 'Colour: height'; redraw();
+}
+function resetView() {
+  const { box } = data, c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() / 2;
+  const vf = camera.fov * Math.PI / 180, hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect), d = 1.05 * r / Math.sin(Math.min(vf, hf) / 2);   // whole cloud on screen, also in portrait
+  controls.target.copy(c); camera.position.copy(c).addScaledVector(new THREE.Vector3(.6, -.8, .5).normalize(), d); camera.near = r / 500; camera.far = r * 60; camera.updateProjectionMatrix(); redraw();
+}
+async function show(s) {
+  if (!renderer) setup(); history.pushState({ view: s.name }, '');         // the phone's Back button returns to the list
+  msg('Loading ' + meta(s) + '…'); $('list').style.display = 'none'; $('view').classList.add('on'); $('title').textContent = when(s.name) + ' · ' + meta(s);
+  let buf; try { buf = await (await fetch(`cloud?name=${encodeURIComponent(s.name)}`, { cache: 'no-store' })).arrayBuffer(); } catch (e) { msg('Could not load it'); return; }
+  const n = new Uint32Array(buf, 0, 1)[0], raw = new Float32Array(buf, 4, n * 3), pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { pos[3 * i] = raw[3 * i]; pos[3 * i + 1] = raw[3 * i + 2]; pos[3 * i + 2] = -raw[3 * i + 1]; }   // scanner world (y down, z ahead) -> z up
+  const xs = [], ys = [], zs = []; for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 20000))) { xs.push(pos[3 * i]); ys.push(pos[3 * i + 1]); zs.push(pos[3 * i + 2]); }
+  const box = new THREE.Box3(new THREE.Vector3(pct(xs, .01), pct(ys, .01), pct(zs, .01)), new THREE.Vector3(pct(xs, .99), pct(ys, .99), pct(zs, .99)));
+  data = { pos, n, box, z0: pct(zs, .02), z1: pct(zs, .98) };
+  if (pts) { scene.remove(pts); pts.geometry.dispose(); pts.material.dispose(); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  pts = new THREE.Points(g, new THREE.PointsMaterial({ size, vertexColors: true, sizeAttenuation: true })); pts.frustumCulled = false; scene.add(pts);
+  paint(); resetView(); msg('');
+}
+function close() { if (!$('view').classList.contains('on')) return; $('view').classList.remove('on'); $('list').style.display = ''; msg(''); if (pts) { scene.remove(pts); pts.geometry.dispose(); pts = null; data = null; } list(); }
+addEventListener('popstate', close);
+$('back').onclick = () => history.back();
+$('smaller').onclick = () => { size = Math.max(.3, size / 1.3); if (pts) pts.material.size = size; redraw(); };
+$('bigger').onclick = () => { size = Math.min(8, size * 1.3); if (pts) pts.material.size = size; redraw(); };
+$('color').onclick = () => { colorMode ^= 1; if (data) paint(); };
+$('reset').onclick = () => data && resetView();
+list();
+</script>
+</body>
+</html>

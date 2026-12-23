@@ -1,0 +1,135 @@
+# Default rig = the hardware ordered 2026-11-16:
+#   2x Innomaker U20CAM-9281M (OV9281 1280x800 mono global shutter, 3 um px)
+#   3.6 mm M12 lenses, red line lasers in an X, red LED rings, 6 mm retro dots.
+# Units: mm, ms, degrees. "fs" = fraction of sensor full scale (1.0 = saturated).
+# Override anything with --set section.key=value, or a partial YAML via --config.
+
+seed: 1
+
+camera:
+  width: 1280
+  height: 800
+  pixel_um: 3.0
+  focal_mm: 3.6
+  dist: [-0.28, 0.08, 0.0, 0.0, 0.0]   # k1 k2 p1 p2 k3 (guess for a cheap M12; replace with real calib)
+  psf_sigma_px: 0.6        # optical blur (lens + focus), in output pixels
+  supersample: 2           # render NxN rays per pixel (anti-aliasing for thin laser lines)
+  renderer: auto           # gpu (OpenGL/EGL) | cpu (Open3D ray tracer, reference) | auto
+  fps: 30                  # raw mono over USB2 is likely 30-60
+  bits: 8
+  full_well_e: 10000
+  read_noise_e: 6
+  sync_offset_ms: 0.0      # cam1 trigger lag vs cam0 (0 = hardware FSIN sync)
+
+rig:
+  baseline_mm: 140
+  converge_mm: 380         # cameras toed in so optical axes cross at this distance
+  laser_fan_deg: 70
+  laser_fwhm_mm: 0.5       # line thickness at focus
+  laser_focus_mm: 400
+  laser_rayleigh_mm: 150   # thickness grows away from focus
+  multiplex: false         # true = laser groups alternate frames (group = frame % n_groups)
+  lasers:                  # line_angle: direction of the line in the rig x/y plane (x = baseline)
+    - {name: A1, group: 0, origin_mm: [0, 0, 0], line_angle_deg: 45, tilt_deg: 0}
+    - {name: A2, group: 0, origin_mm: [0, 0, 0], line_angle_deg: -45, tilt_deg: 0}
+
+lighting:
+  strobe_ms: 1.0           # laser + LED on-time (= effective exposure in a dim room)
+  exposure_ms: 8.0         # sensor exposure (only ambient integrates over this)
+  laser_peak_fs: 0.6       # line peak per 1 ms strobe, at focus, normal incidence, albedo 1
+  dot_laser_gain: 2.0      # retro dots light up extra when the laser crosses them
+  led_diffuse_fs: 0.04     # LED ring on plain surface per 1 ms at led_ref_mm
+  dot_fs: 2.0              # retro dot return per 1 ms at led_ref_mm (>1 = saturates)
+  led_ref_mm: 400          # ring light strength: dots/LED light are rated at this distance; auto = rig working distance
+  ambient_fs_per_ms: 0.002 # room light; raise to test a bright room
+
+scene:
+  mesh: builtin:test_block # or a path to .stl/.obj/.ply (mm)
+  mesh_scale: 1.0
+  mesh_rotation_deg: [0, 0, 0]  # turn the part before setting it on the table (e.g. [90, 0, 0] = on its side)
+  part_albedo: 0.6
+  table_albedo: 0.25
+  table_size_mm: [600, 450]
+  dots:
+    diameter_mm: 6
+    table_spacing_mm: 35
+    part_spacing_mm: 45
+    on_part: true
+    all_sides: false       # part dots all over the part (same stickers whatever way it's turned) - for multi-scan merging
+    flat_tol_mm: 0.2       # part dots only where the surface under the whole sticker is this flat
+    on_table: true
+
+trajectory:
+  mode: serpentine         # serpentine | orbit | wave | serpentine+orbit | serpentine+wave | cover
+  cover_spacing: 0.45      # cover: patch size as a fraction of the view (smaller = more viewpoints, more overlap)
+  cover_dirs: 26           # cover: facing directions the surface is grouped by
+  cover_min_dots: 8        # cover: back off (up to 1.6x standoff) where fewer dots than this would be in view
+  cover_min_height_frac: 0.12  # cover: scanner stays at least this x standoff above the table
+  speed_mm_s: 150
+  standoff_mm: auto        # rig-to-target distance along the rig axis; auto = rig.converge_mm
+  target_z: auto           # height of the aim path; auto = half the part height
+  lane_spacing_mm: 70
+  margin_mm: 40
+  tilt_deg: 12             # pitch forward along the sweep
+  wobble_deg: 3.0          # slow hand wander
+  wobble_mm: 15
+  tremor_deg: 0.15         # ~10 Hz hand tremor
+  orbit_elevation_deg: 45  # orbit: look down at the part from this angle while circling it
+  wave_elevation_deg: [15, 65]  # wave: sweep between these heights while circling (15 = nearly side-on)
+  wave_turns: 3            # wave: times around the part
+  wave_cycles_per_turn: 2  # wave: up-down cycles per turn (+0.5, so each turn fills the last one's gaps)
+  wave_aim_frac: [0.3, 0.6]  # wave: aim this far up the part when low .. high
+  wave_standoff_mm: null   # wave: [near, far] = move in close and back out while circling (e.g. [220, 380])
+  wave_standoff_cycles_per_turn: 1.25
+  orbit_speed_mm_s: 150
+  orbit_turns: 1
+  transition_s: 1.5        # serpentine -> orbit hand move
+  max_frames: 300
+
+pipeline:
+  peak_method: gauss       # gauss (log-parabola subpixel) | com (centre of mass, survives saturation)
+  peak_thresh: 25          # DN above which a row maximum counts as laser
+  smooth_sigma_px: 0.8
+  max_peak_width_px: 6     # wider blobs are dots / glare, not laser
+  com_half_width_px: 4
+  crossing_reject_px: 8    # drop peaks where the two X lines meet
+  depth_range_mm: auto     # triangulated points outside this rig-frame z window are dropped; auto = 0.45..1.75 x converge
+  stereo_check: true       # pick which laser plane a pixel belongs to by checking the other camera
+  stereo_gate_px: 2.5
+  dot_thresh: 230
+  dot_area_px: [12, 3000]
+  dot_mask_dilate_px: 4
+  match_gate_px: 15
+  min_dots: 6
+  remove_ground: true      # RANSAC the table plane out of the cloud (saved as recon*/ground.ply)
+  ground_tol_mm: 1.0       # points within this of the plane (or behind it) count as ground
+  cluster_eps_mm: 2.0      # then keep only the part's connected blob (drops table smear, stray points); 0 = off
+  edge_trim_px: 0           # drop laser-line points within this many px of a depth jump or line end (smeared peaks at sharp edges); 0 = off
+  edge_trim_ends: true      # also trim line ends (where the line runs off an edge / into a shadow)
+  edge_jump_mm_per_px: 1.5  # 3D step between neighbouring line pixels above this counts as a jump
+  refine:                  # second pass: every frame re-solved with dots + its laser points on the shared surface
+    enabled: true          # ~30-60 s; tank surface error 0.180 -> 0.156 mm with dot_trim (true-pose floor 0.120)
+    rounds: 3
+    anchors: true          # use confirmed hot shapes (score >= anchor_min_score) as exact reference surfaces
+    anchor_min_score: 0.8
+    max_gap_frames: 15     # lost frames: retry from a good neighbour at most this far away
+    recover_min_dots: 5    # a lost frame comes back only with this many dots agreeing AND its points on the surface
+    dot_sigma_px: 1.5      # weight of dots vs laser points (bigger = trust the surface more)
+    point_sigma_mm: 0      # 0 = from the hot segments' noise
+  shapes:                  # hot shape detection (planes, cylinders) from the raw laser lines -> recon*/primitives.json
+    enabled: true
+    min_len_mm: 4.0        # shortest straight piece of a laser line that counts
+  px_scale: auto           # pixel thresholds below are for 0.317 mm/px; auto scales them to this rig
+  dot_trim: true           # after the pose solve, drop dots > 3x the median reprojection error and re-solve
+  jpeg_quality: null       # camera streams MJPEG at this quality (OV9281 USB2: 120 fps only as MJPEG, ~q55); null = raw
+  save_frame_pts: false    # also write recon/frame_pts.npz (rig-frame laser points + poses per frame) for offline pose work
+  min_inlier_frac: 0.5    # pose only counts if this share of the detected dots are inliers
+  reacquire_px: 120        # too few dots near the prediction: search this far for the dot pattern's shift
+  init_from_gt: true       # TODO real bootstrap; frame 0 pose comes from ground truth
+  calib_error:             # inject calibration error to see what it costs
+    focal_pct: 0.0
+    plane_deg: 0.0
+    plane_mm: 0.0
+    baseline_mm: 0.0
+    dot_map_mm: 0.0        # random error per dot in the dot map
+    dot_map_scale_pct: 0.0 # whole dot map scaled (scale-bar error) -> scan scale error

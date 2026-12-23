@@ -1,0 +1,17 @@
+# Close-range rig for miniatures / fine detail (~0.11 mm per pixel at 220 mm; view ~145 x 89 mm).
+# Use with: --config config/rigs/mini.yaml   (trajectory.mode=cover recommended)
+camera:
+  focal_mm: 6.0
+rig:
+  baseline_mm: 100
+  converge_mm: 220
+  laser_fwhm_mm: 0.3       # a short-range laser focuses thinner
+  laser_focus_mm: auto
+  laser_rayleigh_mm: 80
+lighting:
+  led_ref_mm: auto        # ring light rated for this working distance
+scene:
+  dots:
+    diameter_mm: 3         # small targets: fit on small flat spots, dense enough for an 88 mm view
+    part_spacing_mm: 7     # 5 blanks ~18% of the surface (sticker + masked rim), 8+ leaves gaps in tracking
+    flat_tol_mm: 0.3
