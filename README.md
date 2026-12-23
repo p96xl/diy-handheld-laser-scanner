@@ -242,7 +242,7 @@ common ones:
 
 | Folder | What |
 |---|---|
-| [`native/`](native/) | **The scanner** (phone and laptop): C++ program (`scanner.cpp`, `track.hpp`, `img.hpp`, `rig.hpp`), web pages (`www/`), `laptop.sh`, the Android app + installer (`phone/`), build script |
+| [`native/`](native/) | **The scanner** (phone and laptop): C++ program (`scanner.cpp`, `track.hpp`, `img.hpp`, `rig.hpp`), web pages (`www/`), `laptop.sh`, the Android app + installer (`phone/`), `build.sh` (Linux / Android / Windows / Mac), `package.sh` (Windows / Mac kits). Hardware per system: `rig_linux.hpp`, `rig_win.hpp`, `rig_mac.hpp` |
 | [`firmware/trigger_nano/`](firmware/trigger_nano/) | Arduino sketch: camera sync, laser and LED switching, serial commands |
 | [`tools/`](tools/) | PC tools: `realscan.py` (live view, focus, hardware test, recording), `stereocal.py` (calibration), `dottrack.py` (the original Python tracker, re-process recordings), `rigtest.py` (frame stiffness test) |
 | [`scansim/`](scansim/), `sim`, [`tests/`](tests/), [`config/`](config/) | A full simulator of the scanner (renders what the cameras would see, reconstructs, scores against the true shape). Used to choose the cameras, lenses, laser layout and frame rate before buying anything. |
@@ -250,40 +250,43 @@ common ones:
 
 ## Windows and Mac (work in progress)
 
-> 🚧 **Today, laptop mode is Linux only.** Windows and macOS are possible and being worked on, but **not working yet.**
-> Phone mode works whatever computer you have, except that the one-time setup (calibration, installing the app) currently
-> needs Linux too.
+> 🚧 **Windows and macOS builds exist but haven't been tested on real hardware yet.** Linux and Android are the tested
+> ones. Phone mode works whatever computer you have, except that the one-time setup (calibration, installing the app)
+> currently needs Linux.
 
-**If you're on Windows or a Mac right now:** the easiest way is to boot Linux from a USB stick (Ubuntu or Linux Mint
-"live USB", nothing gets installed) for the setup and for laptop scanning. Flashing the Arduino works from the normal
-Arduino IDE on Windows and Mac.
+| Part | Linux / Android | Windows | macOS |
+|---|---|---|---|
+| Tracking, cleanup, laser maths, image step | ✅ tested | ✅ builds | ✅ builds |
+| Cameras | ✅ V4L2 | 🧪 Media Foundation, written, **untested** | ❌ not yet (needs raw UVC control requests) |
+| Arduino (Nano) | ✅ | 🧪 COM port, written, **untested** | 🧪 serial port, written, **untested** |
+| Scan page, Past scans | ✅ | 🧪 builds | 🧪 builds |
+| Calibration + PC tools (Python) | ✅ | ❌ use Linux-only `v4l2-ctl` | ❌ same |
 
-**Where the port stands:**
+**Trying it on Windows:** build the kit on Linux with `native/package.sh win` (it bundles the program, the pages and your
+calibration), copy the zip over, unzip, plug in the rig and double-click **1-check-hardware.bat**. That's a 5-second
+check (`scanner --probe`) that ends with a one-line verdict: both cameras found, Nano answering, and whether the cameras
+actually follow the Nano's trigger. If it says OK, **2-start-scanner.bat** opens the scan page in the browser.
+If you try it, please open an issue with what the check printed.
 
-| Part | Windows | macOS |
-|---|---|---|
-| Tracking, cleanup, laser maths (`track.hpp`) | ✅ builds (cross-compiled `.exe`), not run yet | ✅ builds, not run yet |
-| Image step (`img.hpp`, libjpeg-turbo) | ✅ portable | ✅ portable |
-| Cameras | ⏳ needs a Media Foundation backend instead of V4L2 | ⏳ needs AVFoundation + raw UVC control requests |
-| Arduino | ⏳ COM port (Windows has a CH340 driver) | ⏳ `/dev/cu.*` serial, almost the Linux code |
-| Web page server | ⏳ small change (Winsock) | ✅ same as Linux |
-| PC tools (calibration, hardware test) | ⏳ use Linux-only `v4l2-ctl` | ⏳ same |
+**On a Mac** the same kit (`native/package.sh mac`) finds the Nano, but not the cameras yet.
+
+**If you're on Windows or a Mac and just want it to work:** boot Linux from a USB stick (Ubuntu or Linux Mint "live
+USB", nothing gets installed) and use laptop mode. Flashing the Arduino works from the normal Arduino IDE anywhere.
 
 <details>
-<summary><b>The technical version: what's hard</b></summary>
+<summary><b>The technical version: what could still go wrong on Windows</b></summary>
 
-- The cameras need three non-standard things: **MJPEG at 120 fps passed through undecoded**, **manual exposure of
-  0.9 ms**, and **trigger mode**, which these boards hide behind the UVC "focus, auto" control. On Windows, Media
-  Foundation's source reader can deliver the MJPEG samples undecoded, and the controls go through `IAMCameraControl`;
-  the catch is that Windows expresses exposure as powers of two (2⁻¹⁰ s ≈ 0.98 ms), so hitting 0.9 ms exactly may need
-  the extended exposure property or a raw UVC request through `IKsControl`. On macOS, AVFoundation doesn't expose UVC
-  controls for external cameras at all, so they'd go through IOKit USB control requests to the camera's control
-  interface (what camera-settings apps do).
-- Telling camera A from B: both boards report the same serial number, so the USB port location has to be read
-  (SetupAPI on Windows, IORegistry on macOS).
-- Everything else is plumbing: sockets, serial, file paths, no Android-style wake lock or USB sleep.
-- The C++ is built with zig, which cross-compiles to `x86_64-windows-gnu` and `aarch64-macos` from Linux, so release
-  builds for all three can come from one machine.
+- The cameras need three non-standard things: **MJPEG 1280×800 at 120 fps passed through undecoded** (source reader with
+  converters disabled + the native MJPG type), **manual exposure ~0.9 ms** and **trigger mode**, which these boards hide
+  behind the UVC "focus, auto" control. Windows counts exposure in powers of two seconds, so it uses 2⁻¹⁰ s = 0.98 ms
+  (fine: the lasers only light the first ~0.95 ms of it). The real unknown is trigger mode: if Windows' UVC driver
+  doesn't offer a focus control for these boards, it can't be switched from a normal program. The hardware check
+  reports exactly that.
+- Camera A vs B: both boards report the same serial number, so they're told apart by USB port location (from the
+  device tree), and only USB `0c45:636d` cameras are used, so a laptop's own webcam is never picked.
+- macOS: AVFoundation doesn't expose UVC controls for external cameras, so exposure and trigger mode will need IOKit
+  USB control requests to the camera's control interface (what camera-settings apps do).
+- All builds come from one Linux machine: `native/build.sh arm|x86|win|mac` (zig cross-compiles to all four).
 </details>
 
 ## The simulator: built before the hardware
@@ -387,7 +390,8 @@ the car's fenders. Both get better with the stiffer frame.
   costs some extra CPU and battery, and the app can't put the rig's USB devices to sleep the way the rooted version
   does. Doable; not written yet. (Laptop mode never needs root.)
 - **Laptop mode with the C++ program is new.** It's the same code as the phone and it's tested on recordings, but live
-  scanning from the laptop so far was done with the Python version (`tools/dottrack.py`). Windows/macOS: not yet.
+  scanning from the laptop so far was done with the Python version (`tools/dottrack.py`). Windows/macOS: work in
+  progress, see [above](#windows-and-mac-work-in-progress).
 - **Needs dots.** Fewer than ~4 dots in view of both cameras and tracking is lost.
 - **Phone mode needs root today.** A rootless version is possible (see below) but not built yet.
 - **Calibration needs a PC** (for now).

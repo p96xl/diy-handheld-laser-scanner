@@ -3,11 +3,38 @@
 //   scanner --calib CALIB.txt --www DIR [--scans DIR] [--port 8765] [--lan] [--rate 50] [--exp 9] [--swap] [--free]
 //   --lan: serve the page to other devices too (iPad, PC). Off by default: anyone on the network could then run the lasers.
 //   scanner ... --replay RAW_DIR [--pace HZ | --pace 0] [-n PAIRS] [--record] [--exit]     a recording instead of the cameras
-#include <arpa/inet.h>
+//   scanner --probe [--free]     5 s hardware check: cameras, Nano, trigger, frame rates, then a verdict (no page, no calibration needed)
+// Linux / Android: rig_linux.hpp. Windows: rig_win.hpp (work in progress). macOS: rig_mac.hpp (Nano only so far).
+#ifdef _WIN32
+#define NOMINMAX                                         // keep std::min / std::max usable
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00                              // Windows 10 APIs
+#endif
 #include <csignal>
+#include <set>
+#ifdef _WIN32                                            // sockets: Winsock on Windows, BSD sockets elsewhere
+#include <winsock2.h>
+#include <ws2tcpip.h>
+using sock_t = SOCKET; static const sock_t NO_SOCK = INVALID_SOCKET; static void sock_close(sock_t s) { closesocket(s); }
+static void sock_timeout(sock_t s, int sec) { DWORD ms = sec * 1000; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof ms); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, sizeof ms); }
+static const int SEND_FLAGS = 0;
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <sys/prctl.h>
 #include <sys/socket.h>
+#include <unistd.h>
+using sock_t = int; static const sock_t NO_SOCK = -1; static void sock_close(sock_t s) { close(s); }
+static void sock_timeout(sock_t s, int sec) { timeval tv{sec, 0}; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv); }
+#ifdef MSG_NOSIGNAL
+static const int SEND_FLAGS = MSG_NOSIGNAL;
+#else
+static const int SEND_FLAGS = 0;                         // macOS: SIGPIPE is ignored instead
+#endif
+#endif
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include "img.hpp"
 #include "rig.hpp"
 using std::string; using std::vector; using trk::T4; using trk::V3; using rig::mono_ms;
@@ -40,16 +67,20 @@ struct Req { string method, path; std::unordered_map<string, string> q; bool own
 class Web {
  public:
   std::function<Res(const Req &)> handle;
-  bool start(int port, bool lan) { fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0); int y = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &y, sizeof y); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(lan ? INADDR_ANY : INADDR_LOOPBACK); if (bind(fd, (sockaddr *)&a, sizeof a) || listen(fd, 32)) return false;
-    std::thread([this] { trk::pin(trk::cores().all); while (!g_quit) { int c = accept4(fd, nullptr, nullptr, SOCK_CLOEXEC); if (c < 0) { rig::sleep_ms(20); continue; } if (active >= 32) { close(c); continue; } active++; std::thread([this, c] { serve(c); close(c); active--; }).detach(); } }).detach(); return true; }
+  bool start(int port, bool lan) {
+#ifdef _WIN32
+    WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return false;
+#endif
+    fd = socket(AF_INET, SOCK_STREAM, 0); if (fd == NO_SOCK) return false; int y = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&y, sizeof y); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(lan ? INADDR_ANY : INADDR_LOOPBACK); if (bind(fd, (sockaddr *)&a, sizeof a) || listen(fd, 32)) return false;
+    std::thread([this] { trk::pin(trk::cores().all); while (!g_quit) { sock_t c = accept(fd, nullptr, nullptr); if (c == NO_SOCK) { rig::sleep_ms(20); continue; } if (active >= 32) { sock_close(c); continue; } active++; std::thread([this, c] { serve(c); sock_close(c); active--; }).detach(); } }).detach(); return true; }
  private:
-  int fd = -1; std::atomic<int> active{0};
-  void serve(int c) { timeval tv{10, 0}; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv); int y = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &y, sizeof y); string s; char b[4096];
-    while (s.find("\r\n\r\n") == string::npos) { ssize_t n = recv(c, b, sizeof b, 0); if (n <= 0 || s.size() > 16384) return; s.append(b, n); }
+  sock_t fd = NO_SOCK; std::atomic<int> active{0};
+  void serve(sock_t c) { sock_timeout(c, 10); int y = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&y, sizeof y); string s; char b[4096];
+    while (s.find("\r\n\r\n") == string::npos) { int n = (int)recv(c, b, sizeof b, 0); if (n <= 0 || s.size() > 16384) return; s.append(b, n); }
     Req r; size_t a = s.find(' '), e = s.find(' ', a + 1); if (a == string::npos || e == string::npos) return; r.method = s.substr(0, a); string u = s.substr(a + 1, e - a - 1); size_t k = u.find('?'); r.path = u.substr(0, k); while (k != string::npos) { size_t n = u.find('&', k + 1); string p = u.substr(k + 1, n == string::npos ? n : n - k - 1); size_t q = p.find('='); if (q != string::npos) r.q[p.substr(0, q)] = p.substr(q + 1); k = n; }
     string low = s; for (auto &ch : low) ch = tolower((unsigned char)ch); r.own = low.find("\r\nx-scanner:") != string::npos;      // custom header: another website open in the browser can't send it
     Res o = handle(r); char h[256]; int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", o.code, o.code == 200 ? "OK" : "Error", o.type.c_str(), o.body.size()); string out(h, n); out += o.body;
-    for (size_t i = 0; i < out.size();) { ssize_t w = send(c, out.data() + i, out.size() - i, MSG_NOSIGNAL); if (w <= 0) return; i += w; } } };
+    for (size_t i = 0; i < out.size();) { int w = (int)send(c, out.data() + i, (int)(out.size() - i), SEND_FLAGS); if (w <= 0) return; i += w; } } };
 
 static string esc(const string &s) { string o; for (char c : s) { if (c == '"' || c == '\\') o += '\\'; o += (unsigned char)c < 32 ? ' ' : c; } return o; }
 
@@ -161,7 +192,7 @@ class Scanner {
   Res cloud(const string &n, size_t mx) {
     string d; long k; if (!scan_name(n) || !ply(a.scans + "/" + n + "/cloud_live.ply", d, k)) return {404, "text/plain", "no cloud"}; size_t st = std::max<size_t>(1, (k + mx - 1) / std::max<size_t>(mx, 1)); uint32_t m = (k + st - 1) / st;
     string o((char *)&m, 4); o.reserve(4 + 12 * (size_t)m); for (long i = 0; i < k; i += st) o.append(d, 12 * i, 12); return {200, "application/octet-stream", o}; }
-  static void rm_rf(const string &p) { struct stat st; if (lstat(p.c_str(), &st)) return; if (S_ISDIR(st.st_mode)) { for (auto &n : rig::ls(p)) rm_rf(p + "/" + n); rmdir(p.c_str()); } else unlink(p.c_str()); }
+  static void rm_rf(const string &p) { std::error_code e; std::filesystem::remove_all(p, e); }
   void del(const string &n) { if (!scan_name(n) || ((state == SCAN || state == FINISH) && a.scans + "/" + n == dir)) return; rm_rf(a.scans + "/" + n); printf("deleted %s\n", n.c_str()); }
 
   Res file(const string &n, const char *type) { string b = rig::slurp(a.www + "/" + n); return b.empty() ? Res{404, "text/plain", "missing " + n} : Res{200, type, b}; }
@@ -185,10 +216,36 @@ class Scanner {
     string o(b, std::min<size_t>(n, sizeof b - 1)); o += "\"cams\":["; for (int c = 0; c < 2; c++) { int p = swap ? 1 - c : c; snprintf(b, sizeof b, "%s{\"fps\":%.0f,\"dots\":%d,\"exp\":%d}", c ? "," : "", camfps[p].load(), s.dots[c], expo.load()); o += b; } o += "],\"messages\":["; bool first = true; for (auto &m : s.msg) { o += string(first ? "" : ",") + "{\"text\":\"" + esc(m.first) + "\",\"bad\":" + (m.second ? "true}" : "false}"); first = false; } return o + "]}"; }
  public: std::atomic<double> camfps[2] = {0, 0}; };
 
+// ---------------------------------------------------------------- --probe: is the hardware usable on this computer?
+static int probe(const Args &a) {
+  auto v = rig::find_cams(); printf("scanner cameras found: %zu\n", v.size()); for (auto &c : v) printf("  %s, USB port %s\n", c.name.c_str(), c.port.c_str());
+  rig::Nano n; bool t = !a.free && n.open_(); printf("Nano: %s\n", t ? n.banner.substr(0, 60).c_str() : a.free ? "not used (--free)" : n.error.c_str());
+  if (t) for (const char *c : {"s", "w0", "x1", "m0", "l1", "i0"}) n.cmd(c); if (t) n.cmd("r" + std::to_string(a.rate));
+  vector<std::unique_ptr<rig::Cam>> cs; for (size_t i = 0; i < v.size() && i < 2; i++) { auto c = std::make_unique<rig::Cam>(); c->info = v[i]; c->sink = [](rig::Shot) {}; bool ok = c->start(t ? 120 : 30, a.exp, t); printf("camera %c: %s%s%s\n", "AB"[i], ok ? "started" : c->error.c_str(), c->notes.empty() ? "" : " | ", c->notes.c_str()); cs.push_back(std::move(c)); }
+  if (t) n.cmd("g"); puts("measuring for 3 s (LED rings flash, lasers stay off)..."); rig::sleep_ms(3200);
+  bool good = cs.size() == 2 && t; for (size_t i = 0; i < cs.size(); i++) { auto &c = *cs[i]; double f = c.fps; printf("camera %c: %.1f fps, %ld frames, %ld broken%s%s\n", "AB"[i], f, c.frames.load(), c.bad.load(), c.error.empty() ? "" : " | ", c.error.c_str()); good &= c.alive() && std::fabs(f - a.rate) < 3; }
+  if (t) { printf("Nano says: %s\n", n.cmd("?").c_str()); n.cmd("s"); } for (auto &c : cs) c->stop();
+  puts(good ? "VERDICT: OK, both cameras triggered by the Nano at the scan rate. Ready to scan." : cs.size() < 2 ? "VERDICT: need both cameras." : !t ? "VERDICT: no Nano: cameras can't be synced or the lights switched." : "VERDICT: cameras aren't following the Nano's trigger (see the fps above and any notes).");
+  return good ? 0 : 1; }
+
 int main(int ac, char **av) {
-  Args a; setvbuf(stdout, nullptr, _IOLBF, 0);
-  for (int i = 1; i < ac; i++) { string k = av[i]; auto v = [&]() -> string { if (++i >= ac) { fprintf(stderr, "%s needs a value\n", k.c_str()); exit(2); } return av[i]; }; if (k == "--calib") a.calib = v(); else if (k == "--www") a.www = v(); else if (k == "--scans") a.scans = v(); else if (k == "--port") a.port = stoi(v()); else if (k == "--rate") a.rate = stoi(v()); else if (k == "--exp") a.exp = stoi(v()); else if (k == "--swap") a.swap = true; else if (k == "--free") a.free = true; else if (k == "--replay") a.replay = v(); else if (k == "--pace") a.pace = stod(v()); else if (k == "-n") a.n = stol(v()); else if (k == "--record") a.record = true; else if (k == "--exit") a.exit = true; else if (k == "--lan") a.lan = true; else { fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; } }
+  Args a;
+#ifdef _WIN32
+  setvbuf(stdout, nullptr, _IONBF, 0);                  // Windows' C runtime has no line buffering
+#else
+  setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
+  bool probe_only = false;
+  for (int i = 1; i < ac; i++) { string k = av[i]; auto v = [&]() -> string { if (++i >= ac) { fprintf(stderr, "%s needs a value\n", k.c_str()); exit(2); } return av[i]; }; if (k == "--calib") a.calib = v(); else if (k == "--www") a.www = v(); else if (k == "--scans") a.scans = v(); else if (k == "--port") a.port = stoi(v()); else if (k == "--rate") a.rate = stoi(v()); else if (k == "--exp") a.exp = stoi(v()); else if (k == "--swap") a.swap = true; else if (k == "--free") a.free = true; else if (k == "--replay") a.replay = v(); else if (k == "--pace") a.pace = stod(v()); else if (k == "-n") a.n = stol(v()); else if (k == "--record") a.record = true; else if (k == "--exit") a.exit = true; else if (k == "--lan") a.lan = true; else if (k == "--probe") probe_only = true; else { fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; } }
+  if (probe_only) return probe(a);
   if (a.calib.empty() || a.www.empty()) { fprintf(stderr, "needs --calib and --www (see the top of scanner.cpp)\n"); return 2; }
-  signal(SIGPIPE, SIG_IGN); struct sigaction sa{}; sa.sa_handler = [](int) { g_quit = true; }; sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); sigaction(SIGHUP, &sa, nullptr); prctl(PR_SET_TIMERSLACK, 1000UL);
+#ifdef _WIN32
+  signal(SIGINT, [](int) { g_quit = true; }); signal(SIGTERM, [](int) { g_quit = true; });      // Ctrl+C: a running scan is saved first
+#else
+  signal(SIGPIPE, SIG_IGN); struct sigaction sa{}; sa.sa_handler = [](int) { g_quit = true; }; sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); sigaction(SIGHUP, &sa, nullptr);
+#endif
+#ifdef __linux__
+  prctl(PR_SET_TIMERSLACK, 1000UL);                     // Android wakes background sleepers ~50 ms late otherwise
+#endif
   int r = (new Scanner(a))->run();                  // never freed: web requests may still be using it while the process ends
   fflush(stdout); _exit(r); }

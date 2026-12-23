@@ -285,8 +285,8 @@ struct Tracker {
     nm = 0; rms = INFINITY; vector<V3> mp; for (int pass = 0; pass < 2 && (int)mp.size() < o.MIN_DOTS; pass++) { mp.clear(); for (size_t i = 0; i < pos.size(); i++) if (pass ? alive[i] : conf(i)) mp.push_back(pos[i]); }
     if ((int)mp.size() < o.MIN_DOTS || (int)X.size() < o.MIN_DOTS) return false;
     auto nn = [&](V3 x, double &d) { int b = 0; double q = 1e300; for (size_t i = 0; i < mp.size(); i++) { V3 e = mp[i] - x; double s = dot(e, e); if (s < q) { q = s; b = i; } } d = std::sqrt(q); return b; };
-    auto near = [&](const T4 &P, double gate, vector<V3> &s, vector<V3> &t) { s.clear(); t.clear(); for (auto &x : X) { double d; int j = nn(P * x, d); if (d < gate) { s.push_back(x); t.push_back(mp[j]); } } };
-    vector<V3> s, t; if (hasT) { near(T, o.NN_GATE, s, t); if ((int)s.size() >= o.MIN_DOTS && rigid_fit(s, t, out, nm, rms) && nm >= o.MIN_DOTS) return true; }
+    auto nearby = [&](const T4 &P, double gate, vector<V3> &s, vector<V3> &t) { s.clear(); t.clear(); for (auto &x : X) { double d; int j = nn(P * x, d); if (d < gate) { s.push_back(x); t.push_back(mp[j]); } } };
+    vector<V3> s, t; if (hasT) { nearby(T, o.NN_GATE, s, t); if ((int)s.size() >= o.MIN_DOTS && rigid_fit(s, t, out, nm, rms) && nm >= o.MIN_DOTS) return true; }
     // constellation search: three frame dots whose mutual distances match three map dots
     int M = mp.size(), K = X.size(); auto &D = sc.D; auto &pr = sc.pr; auto &nb = sc.nb; using P2 = Search::P2;
     if (sc.ver != map_ver || sc.M != M) { sc.ver = map_ver; sc.M = M; D.assign((size_t)M * M, 0); pr.clear(); for (int i = 0; i < M; i++) for (int j = 0; j < M; j++) { D[i * M + j] = norm(mp[i] - mp[j]); if (j > i && D[i * M + j] > 8) pr.push_back({D[i * M + j], i, j}); }   // the map doesn't change while lost: built once per loss
@@ -298,8 +298,8 @@ struct Tracker {
     for (size_t it = 0; it < tri.size() && bn < goal; it++) { int i = tri[it][0], j = tri[it][1], k = tri[it][2]; double ij = norm(X[i] - X[j]), ik = norm(X[i] - X[k]), jk = norm(X[j] - X[k]); if (std::min({ij, ik, jk}) < 8) continue;
       auto lo = std::lower_bound(pr.begin(), pr.end(), ij - tol, [](const P2 &a, double v) { return a.l < v; }); for (; lo != pr.end() && lo->l < ij + tol; ++lo) for (int sw = 0; sw < 2; sw++) { int a = sw ? lo->b : lo->a, b = sw ? lo->a : lo->b;
         auto *r = &nb[(size_t)a * M]; for (auto *e = std::lower_bound(r, r + M, std::make_pair(float(ik - tol - 1e-3), -1)); e < r + M && e->first < ik + tol + 1e-3; ++e) { int c = e->second; if (!(std::fabs(D[a * M + c] - ik) < tol && std::fabs(D[b * M + c] - jk) < tol)) continue; T4 P = kabsch({X[i], X[j], X[k]}, {mp[a], mp[b], mp[c]}); int q = 0; for (auto &x : X) { double d; nn(P * x, d); q += d < o.FIT_TOL; } if (q > bn) { bn = q; B = P; } } } }
-    nm = bn; if (bn < 3) return false; for (int it = 0; it < 3; it++) { near(B, o.FIT_TOL, s, t); if (s.size() < 3) break; B = kabsch(s, t); } near(B, o.FIT_TOL, s, t); nm = s.size(); if (nm < o.MIN_DOTS) return false;
-    near(B, o.FIT_TOL * 1.5, s, t); int ni; if (rigid_fit(s, t, out, ni, rms) && ni >= o.MIN_DOTS) { nm = ni; return true; } rms = INFINITY; return false; }
+    nm = bn; if (bn < 3) return false; for (int it = 0; it < 3; it++) { nearby(B, o.FIT_TOL, s, t); if (s.size() < 3) break; B = kabsch(s, t); } nearby(B, o.FIT_TOL, s, t); nm = s.size(); if (nm < o.MIN_DOTS) return false;
+    nearby(B, o.FIT_TOL * 1.5, s, t); int ni; if (rigid_fit(s, t, out, ni, rms) && ni >= o.MIN_DOTS) { nm = ni; return true; } rms = INFINITY; return false; }
 
   T4 predict() const { if (!hasPrev || last_ok <= fprev) return T; T4 r = inv(Tprev) * T; double k = std::min((nf - last_ok) / double(last_ok - fprev), 5.); return T * T4{expm(logm(r.R) * k), r.t * k}; }
 
