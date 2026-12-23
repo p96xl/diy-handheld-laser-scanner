@@ -4,7 +4,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <string>
 #include "track.hpp"
 using namespace trk;
@@ -31,7 +33,11 @@ int main(int ac, char **av) {
   if (!t.cal.load(av[2])) { puts("bad calibration file"); return 1; }
   FILE *f = fopen(av[1], "rb"); int N; if (!f || fread(&N, 4, 1, f) != 1) { puts("bad features file"); return 1; } if (lim && lim < N) N = lim; vector<Frame> fr(N);
   for (auto &q : fr) { int c[4]; if (fread(&q.mean, 4, 1, f) != 1 || fread(c, 4, 4, f) != 4) return 1; for (int k = 0; k < 2; k++) { q.dots[k].resize(c[k]); if (fread(q.dots[k].data(), 16, c[k], f) != (size_t)c[k]) return 1; } for (int k = 0; k < 2; k++) { q.peaks[k].resize(c[2 + k]); if (fread(q.peaks[k].data(), 8, c[2 + k], f) != (size_t)c[2 + k]) return 1; } } fclose(f);
-  FILE *po = out.empty() ? nullptr : fopen((out + "/poses_online.txt").c_str(), "w"); vector<double> lat, wake; if (pace > 0) prctl(PR_SET_TIMERSLACK, 1000UL);   // background jobs on Android get woken ~50 ms late otherwise
+  FILE *po = out.empty() ? nullptr : fopen((out + "/poses_online.txt").c_str(), "w"); vector<double> lat, wake; 
+#ifdef __linux__
+  if (pace > 0) prctl(PR_SET_TIMERSLACK, 1000UL);
+#endif
+    // background jobs on Android get woken ~50 ms late otherwise
   if (lock) wakelock(true); double t0 = now_ms();
   for (int i = 0; i < N; i++) { double due = t0 + i * (pace > 0 ? 1000 / pace : 0); if (pace > 0) { double d = due - now_ms(); if (d > 0) { timespec ts{(time_t)(d / 1000), (long)(std::fmod(d, 1000) * 1e6)}; nanosleep(&ts, nullptr); } wake.push_back(now_ms() - due); }
     double tq = now_ms(); Info in = t.process(fr[i]); if (pace > 0) lat.push_back(now_ms() - due); if (getenv("SLOW") && now_ms() - tq > atof(getenv("SLOW"))) fprintf(stderr, "slow frame %d: %.1f ms how %s ok %d n3d %d match %d dots %zu+%zu map %zu alive %d\n", t.nf, now_ms() - tq, in.how, in.ok, in.n3d, in.match, fr[i].dots[0].size(), fr[i].dots[1].size(), t.pos.size(), t.n_alive());

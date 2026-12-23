@@ -16,15 +16,21 @@
 #include <map>
 #include <memory>
 #include <random>
+#ifdef __linux__
 #include <sched.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 #include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846   // not defined by Windows' math headers
+#endif
 
 namespace trk {
 using std::vector;
@@ -86,7 +92,12 @@ inline const Cores &cores() {
     for (int x : c.fast) if (c.top.size() == c.fast.size() || std::find(c.top.begin(), c.top.end(), x) == c.top.end()) c.fast_not_top.push_back(x); return c; }();
   return c; }
 inline void pin(const vector<int> &cpus, int nice = 0) {           // this thread onto these cores (no-op if unknown); nice < 0 needs root, ignored otherwise
-  if (!cpus.empty()) { cpu_set_t s; CPU_ZERO(&s); for (int x : cpus) CPU_SET(x, &s); sched_setaffinity(0, sizeof s, &s); } if (nice) setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), nice); }
+#ifdef __linux__
+  if (!cpus.empty()) { cpu_set_t s; CPU_ZERO(&s); for (int x : cpus) CPU_SET(x, &s); sched_setaffinity(0, sizeof s, &s); } if (nice) setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), nice);
+#else
+  (void)cpus; (void)nice;                                           // other systems: leave it to the scheduler
+#endif
+}
 
 // fn(i, thread) for i in [0, n): nth threads take chunks off a shared counter (fast and slow cores both stay busy)
 template <class F> void par_for(int n, int nth, int chunk, F fn) {

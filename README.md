@@ -28,6 +28,7 @@ while you scan. Same program either way. No cloud service, no subscription.
 - [Using it](#using-it)
 - [When something goes wrong](#when-something-goes-wrong)
 - [What's in this repo](#whats-in-this-repo)
+- [Windows and Mac (work in progress)](#windows-and-mac-work-in-progress)
 - [The simulator: built before the hardware](#the-simulator-built-before-the-hardware)
 - [Shape detection: from points to planes and pipes](#shape-detection-from-points-to-planes-and-pipes)
 - [Known limits and what's next](#known-limits-and-whats-next)
@@ -246,6 +247,44 @@ common ones:
 | [`tools/`](tools/) | PC tools: `realscan.py` (live view, focus, hardware test, recording), `stereocal.py` (calibration), `dottrack.py` (the original Python tracker, re-process recordings), `rigtest.py` (frame stiffness test) |
 | [`scansim/`](scansim/), `sim`, [`tests/`](tests/), [`config/`](config/) | A full simulator of the scanner (renders what the cameras would see, reconstructs, scores against the true shape). Used to choose the cameras, lenses, laser layout and frame rate before buying anything. |
 | [`docs/`](docs/) | Build guide, troubleshooting, how it works, and the raw development notes |
+
+## Windows and Mac (work in progress)
+
+> 🚧 **Today, laptop mode is Linux only.** Windows and macOS are possible and being worked on, but **not working yet.**
+> Phone mode works whatever computer you have, except that the one-time setup (calibration, installing the app) currently
+> needs Linux too.
+
+**If you're on Windows or a Mac right now:** the easiest way is to boot Linux from a USB stick (Ubuntu or Linux Mint
+"live USB", nothing gets installed) for the setup and for laptop scanning. Flashing the Arduino works from the normal
+Arduino IDE on Windows and Mac.
+
+**Where the port stands:**
+
+| Part | Windows | macOS |
+|---|---|---|
+| Tracking, cleanup, laser maths (`track.hpp`) | ✅ builds (cross-compiled `.exe`), not run yet | ✅ builds, not run yet |
+| Image step (`img.hpp`, libjpeg-turbo) | ✅ portable | ✅ portable |
+| Cameras | ⏳ needs a Media Foundation backend instead of V4L2 | ⏳ needs AVFoundation + raw UVC control requests |
+| Arduino | ⏳ COM port (Windows has a CH340 driver) | ⏳ `/dev/cu.*` serial, almost the Linux code |
+| Web page server | ⏳ small change (Winsock) | ✅ same as Linux |
+| PC tools (calibration, hardware test) | ⏳ use Linux-only `v4l2-ctl` | ⏳ same |
+
+<details>
+<summary><b>The technical version: what's hard</b></summary>
+
+- The cameras need three non-standard things: **MJPEG at 120 fps passed through undecoded**, **manual exposure of
+  0.9 ms**, and **trigger mode**, which these boards hide behind the UVC "focus, auto" control. On Windows, Media
+  Foundation's source reader can deliver the MJPEG samples undecoded, and the controls go through `IAMCameraControl`;
+  the catch is that Windows expresses exposure as powers of two (2⁻¹⁰ s ≈ 0.98 ms), so hitting 0.9 ms exactly may need
+  the extended exposure property or a raw UVC request through `IKsControl`. On macOS, AVFoundation doesn't expose UVC
+  controls for external cameras at all, so they'd go through IOKit USB control requests to the camera's control
+  interface (what camera-settings apps do).
+- Telling camera A from B: both boards report the same serial number, so the USB port location has to be read
+  (SetupAPI on Windows, IORegistry on macOS).
+- Everything else is plumbing: sockets, serial, file paths, no Android-style wake lock or USB sleep.
+- The C++ is built with zig, which cross-compiles to `x86_64-windows-gnu` and `aarch64-macos` from Linux, so release
+  builds for all three can come from one machine.
+</details>
 
 ## The simulator: built before the hardware
 
