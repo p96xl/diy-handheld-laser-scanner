@@ -215,17 +215,22 @@ public class Main extends Activity {
         Matcher m = Pattern.compile("^scan_(\\d{8})_(\\d{6})").matcher(name); if (!m.find()) return name;
         try { Date d = new SimpleDateFormat("yyyyMMddHHmmss", Locale.US).parse(m.group(1) + m.group(2)); return new SimpleDateFormat("EEE d MMM, HH:mm", Locale.getDefault()).format(d); } catch (Exception e) { return name; }
     }
+    static String bytes(long b) { return b >= 1e9 ? String.format(Locale.US, "%.1f GB", b / 1e9) : b >= 1e6 ? String.format(Locale.US, "%.0f MB", b / 1e6) : String.format(Locale.US, "%.0f kB", b / 1e3); }
     static String meta(JSONObject s) {
         StringBuilder o = new StringBuilder(); long p = s.optLong("points", -1); if (p >= 0) o.append(p >= 1e6 ? String.format(Locale.US, "%.1fM points", p / 1e6) : (p / 1000) + "k points");
         Matcher t = Pattern.compile("in ([\\d.]+) s").matcher(s.optString("summary")), k = Pattern.compile("tracked \\d+ \\(([\\d.]+)%\\)").matcher(s.optString("summary"));
         if (t.find()) { long sec = Math.round(Double.parseDouble(t.group(1))); o.append(" · ").append(sec >= 60 ? (sec / 60) + " min " + (sec % 60) + " s" : sec + " s"); }
-        if (k.find()) o.append(" · ").append(k.group(1)).append("% tracked"); if (p < 0) o.append(s.optBoolean("busy") ? "scanning now" : "no cloud saved"); return o.toString();
+        if (k.find()) o.append(" · ").append(k.group(1)).append("% tracked"); if (p < 0) o.append(s.optBoolean("busy") ? "scanning now" : "no cloud saved");
+        long b = s.optLong("bytes", -1); if (b >= 0) o.append("\nUses ").append(bytes(b)).append(" on the phone"); return o.toString();
     }
     void loadLibrary() {
         libNote.setText("Loading…");
-        io.post(() -> { JSONArray a = eng.jsonArray("/scans"); runOnUiThread(() -> {
+        io.post(() -> { JSONArray a = eng.jsonArray("/scans"); JSONObject sto = a == null ? null : eng.json("/storage"); runOnUiThread(() -> {
             libList.removeAllViews(); if (a == null) { libNote.setText("Can't reach the scanner (still starting?)"); io.postDelayed(() -> runOnUiThread(() -> { if (screen == Screen.LIBRARY) loadLibrary(); }), 800); return; }
-            libNote.setText(a.length() == 0 ? "No saved scans yet." : "");
+            String note = a.length() == 0 ? "No saved scans yet." : ""; libNote.setTextColor(MUTED);
+            if (sto != null && sto.optLong("free", -1) >= 0) { long fr = sto.optLong("free"); note = (note.isEmpty() ? "" : note + "\n") + "Scans use " + bytes(sto.optLong("scans")) + " · " + bytes(fr) + " free on the phone";
+                if (fr < 3e9) { note += "\nRunning low: a 5-minute scan takes about 1 GB. Export what you want to keep, then delete it here."; libNote.setTextColor(YEL); } }
+            libNote.setText(note);
             for (int i = 0; i < a.length(); i++) libList.addView(card(a.optJSONObject(i))); }); });
     }
     View card(JSONObject s) {

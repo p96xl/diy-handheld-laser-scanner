@@ -312,10 +312,20 @@ class Scanner {
   static bool scan_name(const string &n) { if (n.size() < 6 || n.size() > 64 || n.compare(0, 5, "scan_")) return false; for (char c : n) if (!isalnum((unsigned char)c) && c != '_') return false; return true; }
   static bool ply(const string &p, string &data, long &n) {            // our own binary float xyz PLY
     data = rig::slurp(p); size_t e = data.find("end_header\n"), v = data.find("element vertex "); if (e == string::npos || v == string::npos || v > e) return false; n = atol(data.c_str() + v + 15); e += 11; if ((long)(data.size() - e) < n * 12) n = (data.size() - e) / 12; data.erase(0, e); return true; }
+  // scan sizes (the camera images are most of it: 0.5-1 GB a scan); remembered per scan, counted again when it changes
+  std::map<string, std::pair<int64_t, int64_t>> sizes; std::mutex szm;                          // name -> (stamp, bytes)
+  int64_t scan_bytes(const string &n, bool busy) {
+    string d = a.scans + "/" + n; std::error_code e; int64_t stamp = 0; for (const char *f : {"cloud_frames.bin", "summary_live.txt", "raw/frames.csv"}) { auto t = std::filesystem::last_write_time(d + "/" + f, e); if (!e) stamp ^= (int64_t)t.time_since_epoch().count(); e.clear(); }
+    { std::lock_guard<std::mutex> l(szm); auto it = sizes.find(n); if (!busy && it != sizes.end() && it->second.first == stamp) return it->second.second; }
+    int64_t b = 0; for (auto it = std::filesystem::recursive_directory_iterator(d, std::filesystem::directory_options::skip_permission_denied, e); !e && it != std::filesystem::recursive_directory_iterator(); it.increment(e)) { if (it->is_regular_file(e)) { auto z = it->file_size(e); if (!e) b += z; } e.clear(); }
+    if (!busy) { std::lock_guard<std::mutex> l(szm); sizes[n] = {stamp, b}; } return b; }
+  string storage_json() {
+    std::error_code e; auto sp = std::filesystem::space(a.scans, e); int64_t tot = 0; for (auto &n : rig::ls(a.scans)) if (scan_name(n)) tot += scan_bytes(n, state != DONE && state != IDLE && a.scans + "/" + n == dir);
+    return "{\"free\":" + std::to_string(e ? -1 : (int64_t)sp.available) + ",\"total\":" + std::to_string(e ? -1 : (int64_t)sp.capacity) + ",\"scans\":" + std::to_string(tot) + "}"; }
   string scans_json() {
     auto v = rig::ls(a.scans); std::sort(v.rbegin(), v.rend()); string o = "["; bool first = true;
     for (auto &n : v) { if (!scan_name(n)) continue; string d = a.scans + "/" + n, p = d + "/cloud_live.ply", h = rig::slurp_head(p, 256), sum = rig::slurp(d + "/summary_live.txt"); size_t k = h.find("element vertex "); long pts = k == string::npos ? -1 : atol(h.c_str() + k + 15);
-      sum = sum.substr(0, sum.find('\n')); bool busy = state != DONE && state != IDLE && d == dir; o += (first ? "{" : ",{") + string("\"name\":\"") + n + "\",\"points\":" + std::to_string(pts) + ",\"summary\":\"" + esc(sum) + "\",\"busy\":" + (busy ? "true" : "false") + ",\"raw\":" + (rig::slurp_head(d + "/raw/frames.csv", 4).empty() ? "false" : "true") + "}"; first = false; }
+      sum = sum.substr(0, sum.find('\n')); bool busy = state != DONE && state != IDLE && d == dir; o += (first ? "{" : ",{") + string("\"name\":\"") + n + "\",\"bytes\":" + std::to_string(scan_bytes(n, busy)) + ",\"points\":" + std::to_string(pts) + ",\"summary\":\"" + esc(sum) + "\",\"busy\":" + (busy ? "true" : "false") + ",\"raw\":" + (rig::slurp_head(d + "/raw/frames.csv", 4).empty() ? "false" : "true") + "}"; first = false; }
     return o + "]"; }
   Res cloud(const string &n, size_t mx) {
     string d; long k; if (!scan_name(n) || !ply(a.scans + "/" + n + "/cloud_live.ply", d, k)) return {404, "text/plain", "no cloud"}; size_t st = std::max<size_t>(1, (k + mx - 1) / std::max<size_t>(mx, 1)); uint32_t m = (k + st - 1) / st;
@@ -363,6 +373,7 @@ class Scanner {
 #endif
     }
     if (r.path == "/ping") { static const char *N[] = {"ready", "scanning", "finishing", "done"}; return {200, "text/plain", N[state]}; }      // for the app: is it up, is a scan running (without waking the rig)
+    if (r.path == "/storage") return {200, "application/json", storage_json()};
     if (r.path == "/scans") return {200, "application/json", scans_json()}; if (r.path == "/cloud") { auto i = r.q.find("name"); return cloud(i == r.q.end() ? "" : i->second, num("max") ? num("max") : 2000000); }
     if (r.path == "/lasercheck") { seen = mono_ms(); return {200, "application/json", laser_check_json()}; }
     if (r.path == "/status") { if (!r.q.count("quiet")) seen = mono_ms(); return {200, "application/json", status()}; } if (r.path == "/voxels") return {200, "application/octet-stream", cov.voxels(num("since"))}; if (r.path == "/levels") return {200, "application/octet-stream", cov.levels(num("since"))};

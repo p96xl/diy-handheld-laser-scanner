@@ -64,6 +64,7 @@ function when(name) {
   const d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
   return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 }
+const size = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : Math.round(b / 1e3) + ' kB';
 function meta(s) {
   const out = [];
   if (s.points >= 0) out.push(s.points >= 1e6 ? (s.points / 1e6).toFixed(1) + 'M points' : Math.round(s.points / 1e3) + 'k points');
@@ -71,6 +72,7 @@ function meta(s) {
   if (t) { const sec = Math.round(+t[1]); out.push(sec >= 60 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${sec} s`); }
   if (k) out.push(k[1] + '% tracked');
   if (s.points < 0) out.push(s.busy ? 'scanning now' : 'no cloud saved');
+  if (s.bytes >= 0) out.push(size(s.bytes));
   return out.join(' · ');
 }
 
@@ -78,6 +80,7 @@ async function list() {
   let v = [];
   try { v = await (await fetch('scans', { cache: 'no-store' })).json(); } catch (e) { msg('Can\'t reach the scanner'); return; }
   msg(''); $('empty').hidden = v.length > 0;
+  fetch('storage', { cache: 'no-store' }).then(r => r.json()).then(st => { if (st.free >= 0) msg(`Scans use ${size(st.scans)} · ${size(st.free)} free` + (st.free < 3e9 ? ' (running low: a 5-minute scan takes about 1 GB)' : '')); }).catch(() => {});
   $('cards').replaceChildren(...v.map(s => {
     const c = document.createElement('div'); c.className = 'card';
     c.innerHTML = `<div class="info"><div class="when"></div><div class="meta"></div></div>`;
