@@ -3,7 +3,8 @@
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <!-- since Android 9, USB access to a USB camera is only offered to apps that have the camera permission -->
-  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.CAMERA"/>
   <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
   <!-- extractNativeLibs: the scanner program ships as lib/arm64-v8a/libscanner.so and is run as its own process (no root needed) -->
   <application android:label="3D Scanner" android:icon="@mipmap/icon" android:theme="@style/App" android:allowBackup="false" android:networkSecurityConfig="@xml/net" android:extractNativeLibs="true">

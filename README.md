@@ -222,8 +222,8 @@ The scan page is the same on both:
    - **View**: the point cloud in 3D (drag to turn, pinch to zoom).
    - **Replay**: runs the scan's recorded camera frames through the scanner again, live on the scan page, exactly as
      if you were scanning. Great for seeing where tracking got lost, or re-running an old scan after a software update.
-   - **Export**: tick what you want: the **point cloud** (.ply), a **mesh** (.ply, *beta*: a quick closed skin around
-     the points), and/or the **scan images** (every camera frame, to re-process on a PC). It lands in the phone's
+   - **Export**: tick what you want: the **point cloud** (.ply), a **mesh** (.ply: a surface built
+     with the scanner's own position for every laser line; scans made before this version get it after one Replay), and/or the **scan images** (every camera frame, to re-process on a PC). It lands in the phone's
      **Download** folder (laptop: `runs/scans/exports/`).
    - **Delete**: removes the scan and its images (each scan keeps them: 0.5-1 GB).
 

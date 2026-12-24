@@ -129,6 +129,8 @@ struct Opt {                                     // names and values as in dottr
   double TILT_GAIN = .5, TILT_MAX = 1.5 * M_PI / 180, JUMP_MM = 12, JUMP_DEG = 4, PLANE_TOL = 1, PLANE_MIN_ANGLE = 15, MERGE_MM = 12;
   int PLANE_FIT_PTS = 40000, OPT_EVERY = 150, OPT_KF = 5, OPT_NFEV = 15;
   int FINAL_THREADS = 4;                         // the final cleanup (nothing else running then) on this many cores; cleanups while scanning use one
+  int SUPPORT_FRAMES = 3; double SUPPORT_MM = 2;   // final cloud: a point needs this many different frames hitting its cell (1 = keep all)
+  double GRAZE_DEG = 25;                         // laser points on surfaces seen nearly edge-on (line within this of the view ray) are dropped: the hairy streaks. 0 = keep
   double FINAL_RTOL = 1e-5;                      // final cleanup stops when a step gains less than this share of the cost: on the 2026-12-21 bracket scan
                                                  // every pose within .033 mm of running all 40 steps, 3x faster (1e-4: one pose .5 mm off)
   double WEAK_MM = 0;                            // frames whose dots pin the pose down worse than this (pose_sigma) don't take part in a
@@ -361,7 +363,21 @@ struct Tracker {
     double lo = cal.f * cal.base / o.Z1, hi = cal.f * cal.base / o.Z0; for (int y = 0; y < H; y++) { auto &a = r[0][y], &b = r[1][y]; if (a.empty() || a.size() != b.size() || a.size() > 4) continue; std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end()); for (size_t i = 0; i < a.size(); i++) { double d = (double)a[i] - b[i], s = d * cal.sign; if (s > lo && s < hi) L.push_back(cal.to3d(a[i], y, d)); } }
     fix_sign(L); kept[1] += L.size();
     if (planes.empty()) { plane_buf += L.size(); if ((int)plane_buf >= o.PLANE_FIT_PTS) fit_planes(L); }
-    if (!planes.empty()) { L = on_plane(L); kept[0] += L.size(); } return L; }
+    if (!planes.empty()) { L = on_plane(L); kept[0] += L.size(); } return o.GRAZE_DEG > 0 ? not_grazing(L) : L; }
+  // Streaks: where the laser line runs almost along camera A's line of sight (a surface seen edge-on), its points smear out
+  // along that line of sight. The line's direction here = its neighbours in the rows above / below (the points come row by
+  // row); drop points whose line is within GRAZE_DEG of the view ray, and lone points with no neighbour within 4 mm.
+  vector<V3> not_grazing(const vector<V3> &L) {
+    vector<V3> out; out.reserve(L.size()); const double c = std::cos(o.GRAZE_DEG * M_PI / 180), gap2 = 16;
+    for (size_t i = 0; i < L.size(); i++) { int a = -1, b = -1; double da = gap2, db = gap2;
+      for (size_t j = i >= 8 ? i - 8 : 0; j < i; j++) { V3 e = L[j] - L[i]; double d = dot(e, e); if (d > 1e-12 && d < da) { da = d; a = j; } }
+      for (size_t j = i + 1; j < L.size() && j <= i + 8; j++) { V3 e = L[j] - L[i]; double d = dot(e, e); if (d > 1e-12 && d < db) { db = d; b = j; } }
+      if (a < 0 && b < 0) { n_graze++; continue; }                                                // alone: a speck
+      V3 t = (b >= 0 ? L[b] : L[i]) - (a >= 0 ? L[a] : L[i]); double tl = norm(t), pl = norm(L[i]);
+      if (tl > 1e-9 && pl > 1e-9 && std::fabs(dot(t, L[i])) / (tl * pl) > c) { n_graze++; continue; }
+      out.push_back(L[i]); }
+    return out; }
+  long n_graze = 0;
   vector<V3> on_plane(const vector<V3> &L) const { size_t bk = 0; int bn = -1; for (size_t k = 0; k < planes.size(); k++) { int c = 0; for (auto &p : L) c += std::fabs(dot(planes[k].n, p) - planes[k].c) < o.PLANE_TOL; if (c > bn) { bn = c; bk = k; } } vector<V3> r; for (auto &p : L) if (std::fabs(dot(planes[bk].n, p) - planes[bk].c) < o.PLANE_TOL) r.push_back(p); return r; }
   Plane ransac(const vector<V3> &P, int &cnt) {
     // votes on a thinned sample (every k-th point, ~4000), final fit on all points
@@ -451,6 +467,15 @@ struct Tracker {
   int n_unsure = 0;
   void drop_unsure() { std::set<int> bad; for (auto &r : rec) if (!r.second.interp && pose_sigma(r.second.T, r.second.obs, r.second.delta) > o.DROP_MM) bad.insert(r.first); n_unsure = bad.size();
     for (auto it = rec.begin(); it != rec.end();) { bool b = it->second.interp ? bad.count(it->second.f0) || bad.count(it->second.f1) : bad.count(it->first) > 0; it = b ? rec.erase(it) : std::next(it); } }
-  void finish(bool cleanup = true) { if (job) { job->th.join(); apply(*job); t_ba.push_back(job->ms); job.reset(); } double t = now_ms(); if (o.ba && cleanup) { optimize(true); if (o.DROP_MM > 0) drop_unsure(); } t_final = now_ms() - t; }
+  // After the final cleanup: keep laser points only where several frames agree (a SUPPORT_MM cell hit by >= SUPPORT_FRAMES
+  // different frames). Sweeps overlap, so real surface is hit again and again; lines from a moment the pose was off, or
+  // background swept once in passing, aren't: they were the hairs / ghost lines around scans.
+  int n_unsupported = 0;
+  void drop_unsupported() {
+    if (o.SUPPORT_FRAMES <= 1) return; const double v = o.SUPPORT_MM; const int64_t B = 1 << 20; struct C { int last = -1; int n = 0; };
+    std::unordered_map<uint64_t, C> cell; cell.reserve(1 << 20); auto key = [&](V3 w) { int64_t x = std::floor(w.x / v), y = std::floor(w.y / v), z = std::floor(w.z / v); return (uint64_t)((x + B) & 0x1FFFFF) | (uint64_t)((y + B) & 0x1FFFFF) << 21 | (uint64_t)((z + B) & 0x1FFFFF) << 42; };
+    for (auto &r : rec) if (r.second.L) for (auto &p : *r.second.L) { C &c = cell[key(r.second.T * p)]; if (c.last != r.first) { c.last = r.first; c.n++; } }
+    for (auto &r : rec) if (r.second.L) { vector<V3> keep; keep.reserve(r.second.L->size()); for (auto &p : *r.second.L) { if (cell[key(r.second.T * p)].n >= o.SUPPORT_FRAMES) keep.push_back(p); else n_unsupported++; } if (keep.size() != r.second.L->size()) r.second.L = pts(std::move(keep)); } }
+  void finish(bool cleanup = true) { if (job) { job->th.join(); apply(*job); t_ba.push_back(job->ms); job.reset(); } double t = now_ms(); if (o.ba && cleanup) { optimize(true); if (o.DROP_MM > 0) drop_unsure(); drop_unsupported(); } t_final = now_ms() - t; }
 };
 }  // namespace trk

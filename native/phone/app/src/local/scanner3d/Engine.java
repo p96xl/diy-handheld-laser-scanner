@@ -69,7 +69,9 @@ public class Engine {
     String state() { Res r = call("GET /ping"); return r == null ? "" : r.text().trim(); }
 
     /** Start the engine if it isn't running; "" when it answers, else what went wrong. Runs on a background thread. */
-    String start() {
+    static final Object LIFE = new Object();                          // start and stop take turns
+    String start() { synchronized (LIFE) { return startLocked(); } }
+    String startLocked() {
         if (up()) return "";
         boolean useRoot = mode.equals("root") || (mode.equals("auto") && rootInstalled());
         rootless = !useRoot; String err = useRoot ? su(START) : startRootless(); if (!err.isEmpty() && !useRoot) return err;

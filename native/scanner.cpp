@@ -178,10 +178,18 @@ class Scanner {
     char b[900]; snprintf(b, sizeof b, "frames %d in %.1f s, dot frames %d, tracked %d (%.1f%%), map dots %d, cloud %zu points\nimages %.2f ms typical (p95 %.2f), tracking %.2f (p95 %.2f), frame ready %.2f ms after arrival (p95 %.2f, worst %.1f); final cleanup %.0f ms\nskipped: %ld broken, %ld waiting too long, %ld without partner; recorded %ld images, %ld not written\n",
       tr->nf, wall / 1e3, tr->n_dotf, tr->n_ok, 100. * tr->n_ok / std::max(1, tr->n_dotf), tr->n_conf(), pts, pct(t_img, .5), pct(t_img, .95), pct(t_trk, .5), pct(t_trk, .95), pct(t_lat, .5), pct(t_lat, .95), pct(t_lat, 1), tr->t_final, skipped, pairs.dropped.load(), pairs.lonely.load(), rec.n.load(), rec.lost.load()); fputs(b, stdout);
     if (!playing() || a.record) { bool ok = save(b, pts); std::lock_guard<std::mutex> l(sm); s.saved = ok ? dir : "could not save the cloud"; } fflush(stdout); state = DONE; wakelock(false);
+    if (playing() && a.replay.empty() && play.complete && !src_name.empty()) save_frames(a.scans + "/" + src_name + "/cloud_frames.bin");      // a full replay brings an older scan's mesher data up to date
     if (playing() && a.replay.empty()) { play.stop(); { std::lock_guard<std::mutex> l(sm); s.saved = "replay of " + src_name + " finished (not saved)"; src_name.clear(); } src.clear(); } }      // a replay from the page: the rig may wake again
   bool save(const char *summary, size_t pts) {
     if (!rig::Recorder::mkdirs(dir)) return false; string p = dir + "/cloud_live.ply"; FILE *f = fopen(p.c_str(), "wb"); if (!f) return false; fprintf(f, "ply\nformat binary_little_endian 1.0\nelement vertex %zu\nproperty float x\nproperty float y\nproperty float z\nend_header\n", pts);
-    for (auto &r : tr->rec) if (r.second.L) for (auto &x : *r.second.L) { V3 w = r.second.T * x; float q[3] = {(float)w.x, (float)w.y, (float)w.z}; fwrite(q, 4, 3, f); } bool ok = !ferror(f); ok &= !fclose(f); rig::Recorder::own(p); string t = dir + "/summary_live.txt"; if ((f = fopen(t.c_str(), "w"))) { fputs(summary, f); fclose(f); rig::Recorder::own(t); } return ok; }
+    for (auto &r : tr->rec) if (r.second.L) for (auto &x : *r.second.L) { V3 w = r.second.T * x; float q[3] = {(float)w.x, (float)w.y, (float)w.z}; fwrite(q, 4, 3, f); } bool ok = !ferror(f); ok &= !fclose(f); rig::Recorder::own(p); string t = dir + "/summary_live.txt"; if ((f = fopen(t.c_str(), "w"))) { fputs(summary, f); fclose(f); rig::Recorder::own(t); } save_frames(dir + "/cloud_frames.bin"); return ok; }
+  // for the mesher: every laser frame with the scanner's pose (which side the camera saw each point from). SFR1, frame count,
+  // then per frame R (row-major 3x3) and t as floats, point count, points in scanner coordinates
+  bool save_frames(const string &p) {
+    string tmp = p + ".tmp"; FILE *f = fopen(tmp.c_str(), "wb"); if (!f) return false; uint32_t n = 0; for (auto &r : tr->rec) n += r.second.L && !r.second.L->empty(); fwrite("SFR1", 1, 4, f); fwrite(&n, 4, 1, f);
+    for (auto &r : tr->rec) { if (!r.second.L || r.second.L->empty()) continue; float h[12]; for (int i = 0; i < 9; i++) h[i] = (float)r.second.T.R.m[i]; h[9] = r.second.T.t.x; h[10] = r.second.T.t.y; h[11] = r.second.T.t.z; uint32_t k = r.second.L->size(); fwrite(h, 4, 12, f); fwrite(&k, 4, 1, f);
+      for (auto &x : *r.second.L) { float q[3] = {(float)x.x, (float)x.y, (float)x.z}; fwrite(q, 4, 3, f); } }
+    bool ok = !ferror(f); ok &= !fclose(f); if (ok) { std::error_code e; std::filesystem::rename(tmp, p, e); ok = !e; } if (ok) rig::Recorder::own(p); else std::remove(tmp.c_str()); return ok; }
 
   void refresh(bool force) {                                          // hand new laser frames to the display; everything again after a map correction
     if (force || tr->epoch != epoch) { epoch = tr->epoch; Coverage::Job j; j.rebuild = true; j.epoch = epoch + 1; for (auto &r : tr->rec) if (r.second.L) j.f.push_back({r.second.T, r.second.L}); cov.put(std::move(j)); }
@@ -276,13 +284,18 @@ class Scanner {
     auto prog = [&](double p) { std::lock_guard<std::mutex> l(ex.m); ex.pct = p; };
     if (!rig::Recorder::mkdirs(a.exports)) { err = "can't write to " + a.exports; return ""; }
     string cloud = (c || me) ? rig::slurp(d + "/cloud_live.ply") : "", meshply;
-    if (me) { string pts; long np; if (!ply(d + "/cloud_live.ply", pts, np) || np < 100) { err = "this scan has no point cloud to mesh"; return ""; }
-      xport::Mesh m = xport::mesh((const float *)pts.data(), np, np > 3000000 ? 1.5 : 1.0, [&](double p) { prog(.05 + .3 * p); }); if (m.f.empty()) { err = "mesh came out empty"; return ""; } meshply = xport::mesh_ply(m); printf("export %s: mesh %zu triangles\n", name.c_str(), m.f.size() / 3); }
+    bool good_mesh = false;
+    if (me) { auto fr = xport::read_frames(d + "/cloud_frames.bin"); xport::Mesh m;
+      if (!fr.empty()) { size_t np = 0; for (auto &x : fr) np += x.p.size() / 3; m = xport::tsdf(fr, np > 2500000 ? 1.0 : .75, [&](double p) { prog(.05 + .3 * p); }); good_mesh = true; }      // made with the scanner poses: the good one
+      else { string pts; long np; if (!ply(d + "/cloud_live.ply", pts, np) || np < 100) { err = "this scan has no point cloud to mesh"; return ""; }       // older scan (until replayed once): the rough mesh from the points alone
+        m = xport::mesh((const float *)pts.data(), np, np > 3000000 ? 1.5 : 1.0, [&](double p) { prog(.05 + .3 * p); }); }
+      if (m.f.empty()) { err = "mesh came out empty"; return ""; } meshply = xport::mesh_ply(m); printf("export %s: %s mesh %zu triangles\n", name.c_str(), good_mesh ? "surface" : "rough", m.f.size() / 3); }
+    const string mesh_name = good_mesh ? "_mesh.ply" : "_mesh_rough.ply";
     if (c && cloud.empty()) { err = "this scan has no point cloud"; return ""; }
     string out;
-    if (!im && c + me == 1) { out = a.exports + "/" + name + (c ? "_cloud.ply" : "_mesh_beta.ply"); const string &b = c ? cloud : meshply; FILE *f = fopen(out.c_str(), "wb"); bool ok = f && fwrite(b.data(), 1, b.size(), f) == b.size(); if (f) ok &= !fclose(f); if (!ok) { err = "write failed (storage full?)"; return ""; } }
+    if (!im && c + me == 1) { out = a.exports + "/" + name + (c ? string("_cloud.ply") : mesh_name); const string &b = c ? cloud : meshply; FILE *f = fopen(out.c_str(), "wb"); bool ok = f && fwrite(b.data(), 1, b.size(), f) == b.size(); if (f) ok &= !fclose(f); if (!ok) { err = "write failed (storage full?)"; return ""; } }
     else { out = a.exports + "/" + name + ".zip"; xport::Zip z; if (!z.open(out)) { err = z.error; return ""; }
-      if (c) z.add(name + "/cloud.ply", cloud); if (me) z.add(name + "/mesh_beta.ply", meshply); string sum = rig::slurp(d + "/summary_live.txt"); if (!sum.empty()) z.add(name + "/summary.txt", sum);
+      if (c) z.add(name + "/cloud.ply", cloud); if (me) z.add(name + "/" + mesh_name.substr(1), meshply); string sum = rig::slurp(d + "/summary_live.txt"); if (!sum.empty()) z.add(name + "/summary.txt", sum);
       if (im) { string r = d + "/raw"; for (const char *f : {"frames.csv", "meta.json"}) z.add(name + "/raw/" + f, rig::slurp(r + "/" + f)); auto A = rig::ls(r + "/A"), B = rig::ls(r + "/B"); size_t tot = A.size() + B.size(), k = 0;
         for (auto *L : {&A, &B}) for (auto &f : *L) { string sub = L == &A ? "A/" : "B/"; if (!z.add(name + "/raw/" + sub + f, rig::slurp(r + "/" + sub + f))) break; if (++k % 200 == 0) prog(.35 + .65 * k / std::max<size_t>(tot, 1)); } }
       if (!z.close() || !z.error.empty()) { err = z.error; std::error_code e; std::filesystem::remove(out, e); return ""; } }

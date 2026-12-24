@@ -54,7 +54,7 @@ public class Main extends Activity {
     enum Screen { MENU, SCAN, LIBRARY, VIEWER, CALIB } Screen screen = Screen.MENU, libBack = Screen.MENU;
 
     @Override protected void onCreate(Bundle b) {
-        super.onCreate(b);
+        super.onCreate(b); synchronized (Engine.LIFE) { windows++; }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("s", MODE_PRIVATE); eng = new Engine(this, prefs.getString("mode", "auto"));
         ioT = new HandlerThread("io"); ioT.start(); io = new Handler(ioT.getLooper());
@@ -156,24 +156,28 @@ public class Main extends Activity {
                     Engine.Res v = eng.call("GET /voxels?since=" + nVox); if (v != null && v.body.length >= 4) { int k = u32(v.body, 0); if (k > 0 && v.body.length >= 4 + 12 * k) { byte[] c = rgb(LV[1]); scanCloud.add(floats(v.body, 4, 3 * k), k, c[0], c[1], c[2]); nVox += k; } }
                     Engine.Res l = eng.call("GET /levels?since=" + nLev); if (l != null && l.body.length >= 4) { int m = u32(l.body, 0); for (int j = 0; j < m && 12 + 8 * j <= l.body.length; j++) { int i = u32(l.body, 4 + 8 * j), lv = Math.min(u32(l.body, 8 + 8 * j), 4); byte[] c = rgb(LV[lv]); scanCloud.colour(i, c[0], c[1], c[2]); } nLev += m; }
                 }
+                if (busy) { recent[recentI++ % recent.length] = nVox; scanCloud.setFresh(recent[recentI % recent.length]); } else scanCloud.setFresh(Integer.MAX_VALUE);    // the last ~0.6 s of new surface glows
                 final JSONObject ss = s; runOnUiThread(() -> scanUi(ss));
             } else runOnUiThread(() -> { stateTv.setText("starting…"); hud.setText("Waiting for the scanner"); });
             final boolean b = busy; io.postDelayed(() -> runOnUiThread(() -> { polling = false; pollScan(); }), b ? 150 : 700);
         });
     }
+    final int[] recent = new int[4]; int recentI = 0; boolean wasLost = false;
+    void buzz(long[] pattern) { try { android.os.Vibrator v = getSystemService(android.os.Vibrator.class); if (v != null && v.hasVibrator()) v.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1)); } catch (Exception e) { } }
     void scanUi(JSONObject s) {
         st = s; String state = s.optString("state"); boolean run = state.equals("scanning"), replay = !s.optString("replay").isEmpty();
         stateTv.setText(replay ? "replay" : state); double okf = s.optDouble("ok_frac", 0);
         hud.setText(String.format(Locale.US, "Frame      %d / %d\nTracking   %s · %.1f%%\nDots       %d\nProcessing %.1f / %d fps%s\nSurface    %dk voxels @ %s mm\nDone       %.1f%%",
             s.optInt("frame"), s.optInt("frames"), s.optBoolean("tracking") ? "OK" : "LOST", okf * 100, s.optInt("matches"), s.optDouble("fps_done"), s.optInt("fps_in"), s.optInt("dropped") > 0 ? " · " + s.optInt("dropped") + " skipped" : "", nVox / 1000, s.optString("voxel_mm"), s.optDouble("done_pct")));
-        lost.setVisibility(run && !s.optBoolean("tracking") && s.optInt("lost_for") > 3 ? View.VISIBLE : View.GONE);
+        boolean isLost = run && !s.optBoolean("tracking") && s.optInt("lost_for") > 3; lost.setVisibility(isLost ? View.VISIBLE : View.GONE);
+        if (isLost != wasLost) { buzz(isLost ? new long[]{0, 120, 80, 120} : new long[]{0, 30}); wasLost = isLost; }        // lost: double buzz; found again: a tick (no need to watch the screen)
         StringBuilder m = new StringBuilder(); JSONArray ms = s.optJSONArray("messages"); for (int i = 0; ms != null && i < ms.length(); i++) m.append(i > 0 ? "\n" : "").append(ms.optJSONObject(i).optString("text")); msgs.setText(m); msgs.setVisibility(m.length() > 0 ? View.VISIBLE : View.GONE);
         if (s.has("dist_mm") && !s.isNull("dist_mm")) { double r = s.optDouble("dist_mm") / s.optDouble("dist_target", 400), e = Math.abs(r - 1); gDist.set((float) (r - .5), e <= .15 ? GRN : e <= .3 ? YEL : RED, s.optInt("dist_mm") + " mm · " + (e <= .15 ? "good" : r < 1 ? "too close" : "too far")); } else gDist.set(-1, MUTED, "–");
         double sr = s.optDouble("speed_mm_s", 0) / s.optDouble("speed_ok", 120); gSpeed.set((float) (sr / 2.5), sr <= 1 ? GRN : sr <= 2 ? YEL : RED, Math.round(s.optDouble("speed_mm_s", 0)) + " mm/s · " + (sr <= 1 ? "good" : sr <= 2 ? "a bit fast" : "too fast"));
         goBtn.setText(run ? (replay ? "Stop replay" : "Stop + save") : state.equals("finishing") ? (replay ? "Finishing…" : "Saving…") : "Start scan"); goBtn.setEnabled(!busyCmd && (run || s.optBoolean("ready")) && !state.equals("finishing"));
         JSONArray cams = s.optJSONArray("cams"); for (int i = 0; cams != null && i < 2 && i < cams.length(); i++) { JSONObject c = cams.optJSONObject(i); camLbl[i].setText(String.format(Locale.US, "Camera %s (%s) · %d fps · %d dots · exposure %.1f ms", i == 0 ? "A" : "B", i == 0 ? "left" : "right", c.optInt("fps"), c.optInt("dots"), c.optInt("exp") / 10.0)); }
         JSONArray bd = s.optJSONArray("bounds"); if (!viewSet && bd != null) { JSONArray lo = bd.optJSONArray(0), hi = bd.optJSONArray(1); float cx = (float) (lo.optDouble(0) + hi.optDouble(0)) / 2, cy = (float) (lo.optDouble(1) + hi.optDouble(1)) / 2, cz = (float) (lo.optDouble(2) + hi.optDouble(2)) / 2;
-            float r = (float) Math.sqrt(Math.pow(hi.optDouble(0) - lo.optDouble(0), 2) + Math.pow(hi.optDouble(1) - lo.optDouble(1), 2) + Math.pow(hi.optDouble(2) - lo.optDouble(2), 2)); scanCloud.lookAt(cx, cy, cz, r * 1.3f); scanCloud.setPointMm((float) s.optDouble("voxel_mm", 2) * 1.6f); sc = Math.max(20, r * .06f); viewSet = true; }
+            float r = (float) Math.sqrt(Math.pow(hi.optDouble(0) - lo.optDouble(0), 2) + Math.pow(hi.optDouble(1) - lo.optDouble(1), 2) + Math.pow(hi.optDouble(2) - lo.optDouble(2), 2)); scanCloud.fit(cx, cy, cz, r / 2); scanCloud.setPointMm((float) s.optDouble("voxel_mm", 2) * 1.6f); sc = Math.max(20, r * .06f); viewSet = true; }
         JSONArray T = s.optJSONArray("pose"); if (T != null) { float[] t = new float[16]; for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) t[4 * i + j] = (float) T.optJSONArray(i).optDouble(j); scanCloud.setLines(frustum(t, sc));
             if (follow && run) scanCloud.follow(t[3] + t[2] * sc * 4, t[7] + t[6] * sc * 4, t[11] + t[10] * sc * 4, .3f); }
     }
@@ -227,7 +231,7 @@ public class Main extends Activity {
         LinearLayout b = row(); b.setPadding(0, dp(10), 0, 0);
         Button view = btn("View", v -> openViewer(name, when(name) + " · " + meta(s))), rep = btn("Replay", v -> io.post(() -> { eng.cmd("replay", name); runOnUiThread(() -> { viewSet = false; show(Screen.SCAN); }); })),
                ex = btn("Export", v -> exportDialog(s)), del = btn("Delete", v -> deleteScan(name)); del.setTextColor(0xffff9a9d);
-        view.setEnabled(pts > 0 && !busy); rep.setEnabled(raw && !busy); ex.setEnabled(!busy); del.setEnabled(!busy); for (Button x : new Button[]{view, rep, ex, del}) b.addView(x, gap()); c.addView(b); return c;
+        view.setEnabled(pts > 0 && !busy); rep.setEnabled(raw && !busy); ex.setEnabled(!busy); del.setEnabled(!busy); for (Button x : new Button[]{view, rep, ex, del}) { x.setPadding(dp(4), dp(8), dp(4), dp(8)); x.setMaxLines(1); LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1); lp.setMargins(dp(3), 0, dp(3), 0); b.addView(x, lp); } c.addView(b); return c;
     }
     void deleteScan(String name) {
         new AlertDialog.Builder(this).setTitle("Delete this scan?").setMessage("The scan from " + when(name) + ", its cloud and all its recorded images are removed from the phone.")
@@ -236,7 +240,7 @@ public class Main extends Activity {
     }
     void exportDialog(JSONObject s) {
         String name = s.optString("name"); boolean pts = s.optLong("points", -1) > 0, raw = s.optBoolean("raw");
-        String[] items = {"Point cloud (.ply)", "Mesh (.ply), beta: a quick closed skin around the points", "Scan images: every frame, to re-process on a PC (large)"}; boolean[] on = {pts, false, false};
+        String[] items = {"Point cloud (.ply)", "Mesh (.ply): a surface built from the scan (older scans: Replay once first for the good one)", "Scan images: every frame, to re-process on a PC (large)"}; boolean[] on = {pts, false, false};
         new AlertDialog.Builder(this).setTitle("Export " + when(name)).setMultiChoiceItems(items, on, (d, i, c) -> on[i] = c)
             .setPositiveButton("Export", (d, w) -> {
                 StringBuilder p = new StringBuilder(); if (on[0] && pts) p.append("cloud,"); if (on[1] && pts) p.append("mesh,"); if (on[2] && raw) p.append("images,"); if (p.length() == 0) { toast("Nothing to export"); return; }
@@ -281,7 +285,7 @@ public class Main extends Activity {
             vPos = p; vN = n; vBox = new float[]{s[0][m / 100], s[1][m / 100], s[2][m / 100], s[0][m * 99 / 100], s[1][m * 99 / 100], s[2][m * 99 / 100]}; vz0 = s[2][m * 2 / 100]; vz1 = s[2][m * 98 / 100];
             viewCloud.set(p, colours(), n); viewCloud.setPointMm(vSize); runOnUiThread(() -> { viewTitle.setText(title); resetViewer(); }); });
     }
-    void resetViewer() { if (vBox == null) return; float r = (float) Math.sqrt(Math.pow(vBox[3] - vBox[0], 2) + Math.pow(vBox[4] - vBox[1], 2) + Math.pow(vBox[5] - vBox[2], 2)) / 2; viewCloud.lookAt((vBox[0] + vBox[3]) / 2, (vBox[1] + vBox[4]) / 2, (vBox[2] + vBox[5]) / 2, r * 2.6f); }
+    void resetViewer() { if (vBox == null) return; float r = (float) Math.sqrt(Math.pow(vBox[3] - vBox[0], 2) + Math.pow(vBox[4] - vBox[1], 2) + Math.pow(vBox[5] - vBox[2], 2)) / 2; viewCloud.fit((vBox[0] + vBox[3]) / 2, (vBox[1] + vBox[4]) / 2, (vBox[2] + vBox[5]) / 2, r); }
     byte[] colours() {                                                                              // by height (blue low -> red high), or plain grey
         byte[] c = new byte[3 * Math.max(vN, 1)]; float[][] ramp = {{.19f, .35f, .85f}, {.1f, .7f, .85f}, {.2f, .75f, .35f}, {.95f, .8f, .2f}, {.9f, .3f, .25f}};
         for (int i = 0; i < vN; i++) { float t = Math.max(0, Math.min(1, (vPos[3 * i + 2] - vz0) / Math.max(vz1 - vz0, 1e-3f))), r, g, b;
@@ -310,6 +314,7 @@ public class Main extends Activity {
         if (screen == Screen.CALIB) { io.post(() -> eng.cmd("cal_stop", "")); calib.loadUrl("about:blank"); show(Screen.MENU); return; }
         if (screen == Screen.SCAN) {
             String s = st == null ? "" : st.optString("state");
+            if ((s.equals("scanning") || s.equals("finishing")) && !st.optString("replay").isEmpty()) { io.post(() -> eng.cmd("stop", "")); show(Screen.MENU); return; }      // a replay: nothing to save, just stop it
             if (s.equals("scanning") || s.equals("finishing")) { new AlertDialog.Builder(this).setTitle("A scan is running").setMessage("Stop it and save what you have?").setPositiveButton("Stop + save", (d, w) -> { io.post(() -> eng.cmd("stop", "")); show(Screen.MENU); }).setNegativeButton("Keep scanning", null).show(); return; }
             show(Screen.MENU); return;
         }
@@ -318,5 +323,8 @@ public class Main extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) { if (eng.camLatch != null) eng.camLatch.countDown(); }
     @Override protected void onResume() { super.onResume(); resumed = true; if (screen == Screen.SCAN) { scanCloud.onResume(); pollScan(); if (camsOpen) pollPics(); } if (screen == Screen.VIEWER) viewCloud.onResume(); }
     @Override protected void onPause() { super.onPause(); resumed = false; scanCloud.onPause(); viewCloud.onPause(); }      // no polling in the background: the engine rests the rig after 20 s
-    @Override protected void onDestroy() { super.onDestroy(); if (isFinishing()) new Thread(() -> eng.stop()).start(); }
+    // the engine stops when the last window of the app is gone (a quick close + reopen must not stop the new one's engine)
+    static int windows = 0;
+    @Override protected void onDestroy() { super.onDestroy(); synchronized (Engine.LIFE) { windows--; } if (isFinishing()) new Thread(() -> { try { Thread.sleep(1500); } catch (InterruptedException e) { }
+        synchronized (Engine.LIFE) { if (windows == 0) eng.stop(); } }).start(); }
 }

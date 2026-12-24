@@ -91,11 +91,11 @@ class Recorder {
 // A recording standing in for the cameras (pace <= 0: as fast as the scanner takes them).
 class Playback {
  public:
-  long total = 0; ~Playback() { stop(); }
+  long total = 0; std::atomic<bool> complete{false}; ~Playback() { stop(); }          // complete: the last run went to the end (not stopped)
   void stop() { on = false; if (th.joinable()) th.join(); }
   bool start(const string &raw, double pace, long limit, std::function<void(int, Shot)> sink, std::function<void()> end) {
-    stop();
+    stop(); complete = false;
     struct R { int c; long seq; double ts; string f; }; vector<R> v; FILE *h = fopen((raw + "/frames.csv").c_str(), "r"); if (!h) return false; char c, f[64]; long s; double t; while (fscanf(h, " %c,%ld,%lf,%63s", &c, &s, &t, f) == 4) v.push_back({c == 'B', s, t, f}); fclose(h); if (limit > 0 && v.size() > (size_t)limit * 2) v.resize(limit * 2); total = v.size() / 2; if (v.empty()) return false;
-    on = true; th = std::thread([=, this] { trk::pin(trk::cores().all); double t0 = mono_ms(), r = pace > 0 ? 50 / pace : 0, shift = t0 - v[0].ts; for (auto &q : v) { if (!on) break; if (r > 0) sleep_ms(t0 + (q.ts - v[0].ts) * r - mono_ms()); string b = slurp(raw + "/" + "AB"[q.c] + "/" + q.f); if (b.empty()) continue; Shot s; s.ts = q.ts + shift; s.seq = q.seq; s.jpg = std::make_shared<const vector<uint8_t>>(b.begin(), b.end()); sink(q.c, std::move(s)); } end(); }); return true; }
+    on = true; th = std::thread([=, this] { trk::pin(trk::cores().all); double t0 = mono_ms(), r = pace > 0 ? 50 / pace : 0, shift = t0 - v[0].ts; for (auto &q : v) { if (!on) break; if (r > 0) sleep_ms(t0 + (q.ts - v[0].ts) * r - mono_ms()); string b = slurp(raw + "/" + "AB"[q.c] + "/" + q.f); if (b.empty()) continue; Shot s; s.ts = q.ts + shift; s.seq = q.seq; s.jpg = std::make_shared<const vector<uint8_t>>(b.begin(), b.end()); sink(q.c, std::move(s)); } complete = on.load(); end(); }); return true; }
  private: std::thread th; std::atomic<bool> on{false}; };
 }  // namespace rig

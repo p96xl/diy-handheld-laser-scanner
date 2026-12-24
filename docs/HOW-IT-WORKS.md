@@ -167,3 +167,18 @@ sweep over a 3D model, ran the reconstruction on those frames and scored it agai
 were picked: global-shutter mono cameras, 3.6 mm lenses, ~140 mm baseline toed in to ~380 mm, two lasers in an X,
 MJPEG at q90 being as good as raw, red LED rings and 6 mm dots. Its documentation and the full development log are in
 [DEV-NOTES.md](DEV-NOTES.md).
+
+## Cleaning and meshing
+
+- **Streak filter (live):** where a laser line runs almost along camera A's line of sight (a surface seen edge-on), its
+  points smear out into hairs. Each point's line direction comes from its neighbours in the rows above and below; points
+  whose line is within 25° of the view ray are dropped, and so are lone specks.
+- **Frames must agree (after the scan):** sweeps overlap, so real surface gets hit by many frames. After the final
+  cleanup, a point is kept only if at least 3 different frames hit its 2 mm cell. That removes the ghost lines from a
+  moment the pose was off, and background swept past once.
+- **Mesh:** each scan saves `cloud_frames.bin` (every laser frame with the scanner's pose). The mesher averages points
+  into 0.75 mm cells, keeping the direction to the camera. It fits a normal to each from its neighbours and flips it to
+  face the camera (the scanner knows this, generic tools have to guess). Then it blends the signed distance to those
+  tangent planes per voxel and extracts the surface (surface nets), keeping only places backed by enough data. Gaps
+  between laser lines fill in, a doubled layer from drift averages into one, and where there's no data the surface
+  ends rather than inventing a blob. A Replay writes the file for older scans.

@@ -20,10 +20,11 @@ import javax.microedition.khronos.opengles.GL10;
 public class CloudView extends GLSurfaceView implements GLSurfaceView.Renderer {
     // CPU copy of the cloud (positions as floats, colours as bytes) + what still has to go to the GPU
     float[] pos = new float[3 * 65536]; byte[] col = new byte[3 * 65536]; int n = 0, uploaded = 0; boolean full = true; final List<Integer> recol = new ArrayList<>();
-    float[] lines = new float[0]; float pointMm = 1.6f;
+    float[] lines = new float[0]; float pointMm = 1.6f; volatile int freshFrom = Integer.MAX_VALUE;       // points from freshFrom on: drawn again, bright (the newest surface)
+    public void setFresh(int from) { if (from != freshFrom) { freshFrom = from; requestRender(); } }
     // orbit camera
     float tx, ty, tz, dist = 600, yaw = -0.9f, pitch = 0.6f; final float[] proj = new float[16], view = new float[16], mvp = new float[16];
-    int prog, uMvp, uSize, uScale, aPos, aCol, lineProg, lMvp, lPos, vboPos = 0, vboCol = 0, cap = 0, w = 1, h = 1;
+    int prog, uMvp, uSize, uScale, uGlow, aPos, aCol, lineProg, lMvp, lPos, vboPos = 0, vboCol = 0, cap = 0, w = 1, h = 1;
 
     public CloudView(Context c) { super(c); setEGLContextClientVersion(2); setRenderer(this); setRenderMode(RENDERMODE_WHEN_DIRTY); }
 
@@ -40,6 +41,8 @@ public class CloudView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     // ---- camera
     public void lookAt(float x, float y, float z, float d) { tx = x; ty = y; tz = z; dist = d; yaw = -0.9f; pitch = 0.6f; requestRender(); }
+    /** Frame a sphere of radius r around (x,y,z), whichever way the screen is narrower (portrait: sideways). */
+    public void fit(float x, float y, float z, float r) { float asp = getWidth() > 0 && getHeight() > 0 ? (float) getWidth() / getHeight() : 0.5f; double half = Math.atan(Math.tan(Math.toRadians(22.5)) * Math.min(1, asp)); lookAt(x, y, z, (float) (r / Math.sin(half)) * 1.05f); }
     public void follow(float x, float y, float z, float k) { tx += k * (x - tx); ty += k * (y - ty); tz += k * (z - tz); requestRender(); }
     float lx, ly, ld; int mode;
     @Override public boolean onTouchEvent(MotionEvent e) {
@@ -60,8 +63,8 @@ public class CloudView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     // ---- GL thread
-    static final String VS = "uniform mat4 uMvp; uniform float uSize, uScale; attribute vec3 aPos; attribute vec3 aCol; varying vec3 vCol;"
-        + "void main(){ vec4 p = uMvp * vec4(aPos, 1.0); gl_Position = p; gl_PointSize = clamp(uSize * uScale / p.w, 1.5, 24.0); vCol = aCol; }";
+    static final String VS = "uniform mat4 uMvp; uniform float uSize, uScale, uGlow; attribute vec3 aPos; attribute vec3 aCol; varying vec3 vCol;"
+        + "void main(){ vec4 p = uMvp * vec4(aPos, 1.0); gl_Position = p; gl_PointSize = clamp(uSize * uScale / p.w * (1.0 + 0.9 * uGlow), 1.5, 32.0); vCol = mix(aCol, vec3(0.55, 0.95, 1.0), uGlow); }";
     static final String FS = "precision mediump float; varying vec3 vCol; void main(){ gl_FragColor = vec4(vCol, 1.0); }";
     static final String LVS = "uniform mat4 uMvp; attribute vec3 aPos; void main(){ gl_Position = uMvp * vec4(aPos, 1.0); }";
     static final String LFS = "precision mediump float; void main(){ gl_FragColor = vec4(0.42, 0.71, 1.0, 1.0); }";
@@ -70,7 +73,7 @@ public class CloudView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override public void onSurfaceCreated(GL10 g, EGLConfig c) {
         GLES20.glClearColor(0.067f, 0.078f, 0.094f, 1); GLES20.glEnable(GLES20.GL_DEPTH_TEST);
-        prog = program(VS, FS); uMvp = GLES20.glGetUniformLocation(prog, "uMvp"); uSize = GLES20.glGetUniformLocation(prog, "uSize"); uScale = GLES20.glGetUniformLocation(prog, "uScale"); aPos = GLES20.glGetAttribLocation(prog, "aPos"); aCol = GLES20.glGetAttribLocation(prog, "aCol");
+        prog = program(VS, FS); uMvp = GLES20.glGetUniformLocation(prog, "uMvp"); uSize = GLES20.glGetUniformLocation(prog, "uSize"); uScale = GLES20.glGetUniformLocation(prog, "uScale"); uGlow = GLES20.glGetUniformLocation(prog, "uGlow"); aPos = GLES20.glGetAttribLocation(prog, "aPos"); aCol = GLES20.glGetAttribLocation(prog, "aCol");
         lineProg = program(LVS, LFS); lMvp = GLES20.glGetUniformLocation(lineProg, "uMvp"); lPos = GLES20.glGetAttribLocation(lineProg, "aPos");
         int[] b = new int[2]; GLES20.glGenBuffers(2, b, 0); vboPos = b[0]; vboCol = b[1]; cap = 0; synchronized (this) { full = true; }
     }
@@ -96,7 +99,8 @@ public class CloudView extends GLSurfaceView implements GLSurfaceView.Renderer {
             GLES20.glUseProgram(prog); GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0); GLES20.glUniform1f(uSize, pointMm); GLES20.glUniform1f(uScale, h / (2 * (float) Math.tan(Math.toRadians(22.5))));
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboPos); GLES20.glEnableVertexAttribArray(aPos); GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 12, 0);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCol); GLES20.glEnableVertexAttribArray(aCol); GLES20.glVertexAttribPointer(aCol, 3, GLES20.GL_UNSIGNED_BYTE, true, 3, 0);
-            GLES20.glDrawArrays(GLES20.GL_POINTS, 0, count);
+            GLES20.glUniform1f(uGlow, 0); GLES20.glDrawArrays(GLES20.GL_POINTS, 0, count);
+            int ff = freshFrom; if (ff < count) { GLES20.glUniform1f(uGlow, 1f); GLES20.glDepthFunc(GLES20.GL_LEQUAL); GLES20.glDrawArrays(GLES20.GL_POINTS, Math.max(0, ff), count - Math.max(0, ff)); GLES20.glDepthFunc(GLES20.GL_LESS); }
         }
         float[] l = lines; if (l.length >= 6) {
             GLES20.glUseProgram(lineProg); GLES20.glUniformMatrix4fv(lMvp, 1, false, mvp, 0); GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0); GLES20.glEnableVertexAttribArray(lPos);
