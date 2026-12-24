@@ -79,15 +79,19 @@ Honest numbers from real hand-held scans so far:
 
 | | |
 |---|---|
-| **Surface noise** | about **0.2-0.3 mm** (how "fuzzy" a flat surface comes out) |
+| **Surface noise** | about **0.16 mm** along a laser line, **0.3 mm** over a whole flat face (after focusing the lasers with Laser check) |
 | **Frames tracked** | 82-93% of the time (the rest is when too few dots were in view) |
 | **Speed** | 50 frames/s live; each frame done in ~2-7 ms (phone) or ~2 ms (laptop) of its 20 ms budget |
-| **Saving a scan** | about 2 s after you press Stop |
+| **Saving a scan** | about 3 s after you press Stop |
 | **Cost** | roughly **$150** in parts, not counting the phone |
 
 It already gets real shapes (car body, seats, wheels; brackets with their bolt holes). It is not yet a calibrated
 metrology tool: the printed frame flexes a little, which is the biggest error source right now (see
 [Known limits](#known-limits-and-whats-next)).
+
+<p align="center"><img src="docs/images/bracket-mesh.jpg" width="760" alt="Mesh of a welded steel bracket exported from the app: two plates joined by round rods, bolt holes and weld beads visible"><br>
+<sub>A welded steel bracket, scanned hand-held with the phone after focusing the lasers, exported as a mesh straight from the app
+(the ragged sheet around it is the table).</sub></p>
 
 <p align="center">
   <img src="docs/images/phone-past-scans.jpg" width="220" alt="Past scans list in the app">
