@@ -52,7 +52,8 @@ Layout (what mine uses, and what the simulator settled on):
   threads** once focused (a turned lens = recalibrate). `tools/rigtest.py` measures how stiff your frame is without
   needing a calibration.
 - Don't mount the phone on the camera bar: its weight and your taps bend the bar. Mount it on the handle.
-- The camera board CAD model is on innomaker's site (U20CAM-9281M), useful for designing the mount.
+- My printed holder is in [`hardware/`](../hardware/): `camera-holder.step` (edit it in any CAD program) and
+  `camera-holder.stl` (print it). The camera board's own CAD model is on innomaker's site (U20CAM-9281M).
 
 ## 2. Wiring
 

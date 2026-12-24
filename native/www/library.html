@@ -22,6 +22,14 @@
   #top { position:fixed; top:max(10px,env(safe-area-inset-top)); left:10px; right:10px; display:flex; gap:8px; align-items:center; z-index:2; }
   #title { background:var(--panel); border-radius:10px; padding:9px 12px; font-size:14px; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #tools { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); left:10px; right:10px; display:flex; gap:8px; justify-content:center; flex-wrap:wrap; z-index:2; }
+  #exp { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:center; justify-content:center; z-index:4; }
+  #exp.on { display:flex; }
+  #exp .box { background:#1a1f26; border:1px solid #39414b; border-radius:14px; padding:18px; width:min(380px,90vw); }
+  #exp h2 { font-size:18px; margin:0 0 4px; } #exp p { color:var(--muted); font-size:13px; margin:0 0 12px; }
+  #exp label { display:flex; gap:10px; align-items:flex-start; padding:8px 0; font-size:15px; } #exp label small { display:block; color:var(--muted); font-size:12px; }
+  #exp input { width:20px; height:20px; margin-top:2px; } #exp .row { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+  #exp .state { font-size:13px; margin-top:10px; min-height:18px; word-break:break-all; }
+  .card .btns { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; } .card .btns button { padding:9px 11px; font-size:14px; }
   #msg { position:fixed; top:45%; left:50%; transform:translate(-50%,-50%); background:var(--panel); padding:12px 18px; border-radius:10px; display:none; z-index:3; }
   canvas { display:block; touch-action:none; }
 </style>
@@ -37,6 +45,12 @@
   <div id="top"><button id="back">&#8592; List</button><div id="title"></div></div>
   <div id="tools"><button id="smaller">Dots &#8722;</button><button id="bigger">Dots +</button><button id="color">Colour: height</button><button id="reset">Reset view</button></div>
 </div>
+<div id="exp"><div class="box"><h2>Export</h2><p id="expname"></p>
+  <label><input type="checkbox" id="x-cloud" checked><span>Point cloud (.ply)<small>Opens in MeshLab, CloudCompare, Blender</small></span></label>
+  <label><input type="checkbox" id="x-mesh"><span>Mesh (.ply) <b>beta</b><small>A quick closed skin around the points, for looking at or a rough print</small></span></label>
+  <label><input type="checkbox" id="x-images"><span>Scan images<small>Every camera frame, to re-process the scan on a PC (large: ~0.5-1 GB)</small></span></label>
+  <div class="state" id="expstate"></div>
+  <div class="row"><button id="expclose">Close</button><button id="expgo">Export</button></div></div></div>
 <div id="msg"></div>
 <script type="module">
 import * as THREE from 'three';
@@ -68,8 +82,13 @@ async function list() {
     const c = document.createElement('div'); c.className = 'card';
     c.innerHTML = `<div class="info"><div class="when"></div><div class="meta"></div></div>`;
     c.querySelector('.when').textContent = when(s.name); c.querySelector('.meta').textContent = meta(s);
-    const open = document.createElement('button'); open.textContent = 'View'; open.disabled = s.points <= 0 || s.busy; open.onclick = () => show(s);
-    const del = document.createElement('button'); del.textContent = 'Delete'; del.className = 'del'; del.disabled = s.busy;
+    const btn = (t, on, f, cls) => { const b = document.createElement('button'); b.textContent = t; b.disabled = !on; b.onclick = f; if (cls) b.className = cls; return b; };
+    const open = btn('View', s.points > 0 && !s.busy, () => show(s));
+    const rep = btn('Replay', s.raw && !s.busy, async () => {                 // the recorded frames go through the scanner again, watched live
+      try { await fetch(`cmd?do=replay&v=${encodeURIComponent(s.name)}`, { method: 'POST', headers: { 'X-Scanner': '1' } }); } catch (e) {}
+      location.href = './'; });
+    const ex = btn('Export', !s.busy, () => exportDlg(s));
+    const del = btn('Delete', !s.busy, null, 'del');
     del.onclick = async () => {
       if (!confirm(`Delete the scan from ${when(s.name)}? Its cloud and all its recorded images are removed from the phone.`)) return;
       msg('Deleting…');
@@ -77,9 +96,26 @@ async function list() {
       for (let i = 0; i < 40; i++) { await new Promise(r => setTimeout(r, 500)); const now = await (await fetch('scans', { cache: 'no-store' })).json(); if (!now.some(x => x.name === s.name)) break; }
       list();
     };
-    c.append(open, del); return c;
+    const g = document.createElement('div'); g.className = 'btns'; g.append(open, rep, ex, del); c.append(g); return c;
   }));
 }
+
+// ---- export: pick what, the phone writes it to Download (laptop: the exports folder)
+let expScan = null, expPoll = 0;
+function exportDlg(s) { expScan = s; $('expname').textContent = when(s.name) + ' · ' + meta(s); $('x-cloud').disabled = $('x-mesh').disabled = s.points <= 0; $('x-cloud').checked = s.points > 0; $('x-images').disabled = !s.raw; $('expstate').textContent = ''; $('expgo').disabled = false; $('exp').classList.add('on'); }
+$('expclose').onclick = () => { $('exp').classList.remove('on'); clearTimeout(expPoll); };
+$('expgo').onclick = async () => {
+  const parts = ['cloud', 'mesh', 'images'].filter(p => $('x-' + p).checked && !$('x-' + p).disabled); if (!parts.length) { $('expstate').textContent = 'Tick at least one.'; return; }
+  $('expgo').disabled = true; $('expstate').textContent = 'Starting…';
+  try { await fetch(`cmd?do=export&v=${encodeURIComponent(expScan.name + ':' + parts.join(','))}`, { method: 'POST', headers: { 'X-Scanner': '1' } }); } catch (e) {}
+  const tick = async () => {
+    try { const x = (await (await fetch('status', { cache: 'no-store' })).json()).export;
+      if (x.state === 'busy') $('expstate').textContent = `Exporting… ${x.pct}%`;
+      else if (x.state === 'done' && x.name === expScan.name) { $('expstate').textContent = 'Saved: ' + x.file.replace('/data/media/0/', '').replace(/^Download\//, 'Download / '); if (window.ScannerApp) ScannerApp.exported(x.file); $('expgo').disabled = false; return; }
+      else if (x.state === 'failed') { $('expstate').textContent = 'Failed: ' + x.error; $('expgo').disabled = false; return; }
+    } catch (e) {}
+    expPoll = setTimeout(tick, 500); };
+  setTimeout(tick, 400); };
 
 // ---- 3D view: drawn only when something changes
 let renderer, scene, camera, controls, pts, dirty = true, size = 1.2, colorMode = 0, data = null;

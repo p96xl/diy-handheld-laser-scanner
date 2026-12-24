@@ -158,10 +158,12 @@ Prices are what I paid (USD, late 2026) and will drift. Any listing with the sam
 | **Logic-level N-MOSFET** (2N7000, or AO3400 / IRLZ44N) + 100 Ω and 10 kΩ resistors | 3 | ~$5 | Switch the lasers and LEDs | The Nano pins can't power lasers directly (20 mA max). |
 | **USB-C hub / OTG adapter** with 3 USB-A ports **and USB-C power-in (PD)** | 1 | ~$20 | Plugs everything into the phone | Phone mode only (a laptop has the ports). Mine is a "USB-C Digital AV adapter" with a USB 2.0 hub inside. Both cameras at full speed through one USB 2.0 hub works. |
 | **The brain**: rooted Android phone *or* Linux laptop | 1 | (yours) | Runs the scanner | Phone: tested on a **Nothing Phone 2** (Android 15, Magisk), needs arm64 + root. Laptop: any Linux with USB 2.0+ (I use Linux Mint). |
-| **Frame** | 1 | filament | Holds it all | Mine is 3D printed; cameras 135 mm apart, angled slightly inward to meet ~38 cm out. **A metal bar is better**, see below. |
+| **Frame** | 1 | filament | Holds it all | Mine is 3D printed: [`hardware/camera-holder.step`](hardware/camera-holder.step) (Fusion export) and a ready-to-print [`.stl`](hardware/camera-holder.stl). Cameras 135 mm apart, lasers in the middle. **A metal bar is stiffer**, see below. |
 | Wire, perfboard, heat-shrink, a USB cable to cut up for 5 V | | ~$5 | | |
 | **Tape** | lots | | Structural | See photo. |
 | *Recommended:* USB-C PD power bank (20 W+, 10 000 mAh) | 1 | ~$25 | One battery for everything | Plugs into the hub's power-in; powers the rig and charges the phone. |
+
+<p align="center"><img src="docs/images/camera-holder.png" width="700" alt="The printed camera holder: a pad with four screw holes for each camera at both ends, a twin laser mount in the middle, X-braced frame behind"><br><sub>The printed holder: camera pads at both ends, the twin laser mount in the middle.</sub></p>
 
 <p align="center">
   <img src="docs/images/camera-board.jpg" width="230" alt="innomaker U20CAM-9281M camera board, FSIN and STROBE pads at the top">
@@ -213,8 +215,14 @@ The scan page is the same on both:
    **Laptop:** run `native/laptop.sh`, open http://localhost:8765.
 3. Tap **Start scan** and sweep slowly, about 40 cm away. The **Distance** and **Sweep speed** bars tell you if you're
    too close, too far or too fast; keep them green. If **Tracking** says LOST, move back over dots it has seen.
-4. Tap **Stop + save**. Open **Past scans** to look at it in 3D, or delete old ones (each scan keeps its raw images:
-   0.5-1 GB).
+4. Tap **Stop + save**. Then in **Past scans**, for every scan:
+   - **View**: the point cloud in 3D (drag to turn, pinch to zoom).
+   - **Replay**: runs the scan's recorded camera frames through the scanner again, live on the scan page, exactly as
+     if you were scanning. Great for seeing where tracking got lost, or re-running an old scan after a software update.
+   - **Export**: tick what you want: the **point cloud** (.ply), a **mesh** (.ply, *beta*: a quick closed skin around
+     the points), and/or the **scan images** (every camera frame, to re-process on a PC). It lands in the phone's
+     **Download** folder (laptop: `runs/scans/exports/`).
+   - **Delete**: removes the scan and its images (each scan keeps them: 0.5-1 GB).
 
 Scans live in the phone's `Scans` folder, or `runs/scans/` on the laptop (`cloud_live.ply` = the point cloud, opens
 in MeshLab, CloudCompare, Blender...). The raw images are kept too, so a scan can be re-processed later on a PC with better settings:

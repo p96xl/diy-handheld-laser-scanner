@@ -30,7 +30,7 @@ async function tick() {
   try {
     st = await (await fetch('status', { cache: 'no-store' })).json();
     const run = st.state === 'scanning', busy = st.state === 'finishing' || Date.now() - sent < 600;
-    $('go').textContent = run ? 'Stop + save' : st.state === 'finishing' ? 'Saving…' : 'Start scan';
+    $('go').textContent = run ? (st.replay ? 'Stop replay' : 'Stop + save') : st.state === 'finishing' ? (st.replay ? 'Finishing…' : 'Saving…') : 'Start scan';
     $('lib').style.display = run || st.state === 'finishing' ? 'none' : ''; $('go').classList.toggle('stop', run); $('go').disabled = busy || (!run && !st.ready);
     $('msg').replaceChildren(...(st.messages || []).map(m => { const d = document.createElement('div'); d.textContent = m.text; if (m.bad) d.className = 'bad'; return d; }));
     (st.cams || []).forEach((c, i) => $(i ? 'cb' : 'ca').textContent = `Camera ${'AB'[i]} (${i ? 'right' : 'left'}) · ${c.fps} fps · ${c.dots} dots · exposure ${(c.exp / 10).toFixed(1)} ms`);
