@@ -104,6 +104,15 @@ upload fails, try the other one), Upload.
 ```bash
 arduino-cli core install arduino:avr
 arduino-cli compile -u -p /dev/ttyUSB0 -b arduino:avr:nano:cpu=atmega328old firmware/trigger_nano
+
+No PC at hand? `native/nanoflash.cpp` flashes the Nano straight from a rooted phone (or any Linux box) over USB,
+without avrdude: build the .hex with arduino-cli (`--output-dir fw`), then on the phone with the scanner stopped:
+
+```sh
+nanoflash usb trigger_nano.ino.hex          # 57600 = old bootloader (default); add 115200 for the new one
+```
+
+It writes, reads every page back to verify, and never touches the bootloader, so a failed run can be retried.
 ```
 
 Linux needs permission for the serial port: `sudo usermod -aG dialout $USER` (log out and in once).
