@@ -65,6 +65,7 @@ class Coverage {
       if (j.rebuild) { Data n; n.epoch = j.epoch; for (auto &f : j.f) add(n, f.first, *f.second); std::lock_guard<std::mutex> l(m); d = std::move(n); } else { std::lock_guard<std::mutex> l(m); for (auto &f : j.f) add(d, f.first, *f.second); } } } };
 
 // ---------------------------------------------------------------- web server (small, one thread per request)
+static string unescape(const string &s) { string o; for (size_t i = 0; i < s.size(); i++) { if (s[i] == '%' && i + 2 < s.size() && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) { o += (char)std::stoi(s.substr(i + 1, 2), nullptr, 16); i += 2; } else o += s[i] == '+' ? ' ' : s[i]; } return o; }   // %3A -> ':' (the page encodes names)
 struct Req { string method, path; std::unordered_map<string, string> q; bool own = false; }; struct Res { int code = 200; string type = "application/json", body; };
 class Web {
  public:
@@ -85,7 +86,7 @@ class Web {
   sock_t fd = NO_SOCK; std::atomic<int> active{0};
   void serve(sock_t c) { sock_timeout(c, 10); int y = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&y, sizeof y); string s; char b[4096];
     while (s.find("\r\n\r\n") == string::npos) { int n = (int)recv(c, b, sizeof b, 0); if (n <= 0 || s.size() > 16384) return; s.append(b, n); }
-    Req r; size_t a = s.find(' '), e = s.find(' ', a + 1); if (a == string::npos || e == string::npos) return; r.method = s.substr(0, a); string u = s.substr(a + 1, e - a - 1); size_t k = u.find('?'); r.path = u.substr(0, k); while (k != string::npos) { size_t n = u.find('&', k + 1); string p = u.substr(k + 1, n == string::npos ? n : n - k - 1); size_t q = p.find('='); if (q != string::npos) r.q[p.substr(0, q)] = p.substr(q + 1); k = n; }
+    Req r; size_t a = s.find(' '), e = s.find(' ', a + 1); if (a == string::npos || e == string::npos) return; r.method = s.substr(0, a); string u = s.substr(a + 1, e - a - 1); size_t k = u.find('?'); r.path = u.substr(0, k); while (k != string::npos) { size_t n = u.find('&', k + 1); string p = u.substr(k + 1, n == string::npos ? n : n - k - 1); size_t q = p.find('='); if (q != string::npos) r.q[p.substr(0, q)] = unescape(p.substr(q + 1)); k = n; }
     string low = s; for (auto &ch : low) ch = tolower((unsigned char)ch); r.own = low.find("\r\nx-scanner:") != string::npos;      // custom header: another website open in the browser can't send it
     Res o = handle(r); char h[256]; int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", o.code, o.code == 200 ? "OK" : "Error", o.type.c_str(), o.body.size()); string out(h, n); out += o.body;
     for (size_t i = 0; i < out.size();) { int w = (int)send(c, out.data() + i, (int)(out.size() - i), SEND_FLAGS); if (w <= 0) return; i += w; } } };
@@ -127,7 +128,7 @@ class Scanner {
     for (auto &h : hubs) for (auto &n : rig::ls("/sys/bus/usb/devices")) if (n == h || !n.compare(0, h.size() + 1, h + ".")) put(n); }
 
  private:
-  enum State { IDLE, SCAN, FINISH, DONE }; Args a; trk::Calib cal; img::Image im[2]; Coverage cov; Web web; rig::Pairer pairs; std::unique_ptr<rig::Cam> cam[2]; rig::Nano nano; rig::Recorder rec; rig::Playback play; std::unique_ptr<trk::Tracker> tr; std::atomic<int> state{IDLE}; std::atomic<bool> swap{false}; std::atomic<int> expo{9}; bool trig = false, lasers_on = false;
+  enum State { IDLE, SCAN, FINISH, DONE }; Args a; trk::Calib cal; img::Image im[2]; Coverage cov; Web web; rig::Pairer pairs; std::unique_ptr<rig::Cam> cam[2]; rig::Nano nano; rig::Recorder rec; rig::Playback play; std::unique_ptr<trk::Tracker> tr; std::atomic<int> state{IDLE}; std::atomic<bool> swap{false}; std::atomic<int> expo{9}; bool trig = false, lasers_on = false, preview = false;
   std::mutex pm; rig::Jpeg shown[2]; std::mutex cm; std::deque<std::pair<string, string>> cmds;
   // numbers for the page
   std::mutex sm; struct { bool ok = false; int lost_for = 0, matches = 0, frame = 0, n_ok = 0, n_dotf = 0, dist = -1, epoch = 0, dots[2] = {}; double speed = 0, fps = 0; T4 T; V3 c{0, 400, 0}; bool ready = false; string dotbuf; vector<std::pair<string, bool>> msg; string saved; double temp = 0; int batt = -1; } s;
@@ -144,21 +145,21 @@ class Scanner {
 
   void connect() {
     for (auto &c : cam) c.reset(); pairs.clear(); cam_err.clear(); auto v = rig::find_cams(); if (!a.free && !nano.ok()) nano.open_(); trig = nano.ok();
-    if (trig) { nano.cmd("s"); nano.cmd("r" + std::to_string(state == SCAN ? a.rate : IDLE_HZ)); nano.cmd("w0"); nano.cmd("x1"); nano.cmd("m0"); nano.cmd("l1"); nano.cmd("i0"); }
+    if (trig) { nano.cmd("s"); nano.cmd("r" + std::to_string(state == SCAN ? a.rate : IDLE_HZ)); nano.cmd("w0"); nano.cmd("x1"); nano.cmd("m0"); nano.cmd(preview ? "l1" : "l0"); nano.cmd("i0"); }      // ready: rings only while the Cameras view is open
     if (v.size() > 2) cam_err = std::to_string(v.size()) + " USB cameras found, using the first two"; for (size_t i = 0; i < v.size() && i < 2; i++) { cam[i] = std::make_unique<rig::Cam>(); cam[i]->info = v[i]; int k = i; cam[i]->sink = [this, k](rig::Shot f) { got(k, std::move(f)); }; bool ok = cam[i]->start(trig ? 120 : 30, a.exp, trig); printf("camera %zu: %s on USB %s: %s%s%s\n", i, v[i].node.c_str(), v[i].port.c_str(), ok ? "running" : cam[i]->error.c_str(), cam[i]->notes.empty() ? "" : " | ", cam[i]->notes.c_str()); }      // triggered: must be the 120 fps mode, at 30 they take every 2nd pulse
     printf("Nano: %s\n", trig ? nano.banner.substr(0, 40).c_str() : nano.error.c_str()); if (trig) nano.cmd("g"); still_since = mono_ms(); pairs.clear(); pairs.dropped = pairs.lonely = 0; }      // frames that piled up while starting aren't "skipped"
   string cam_err;
 
   void begin() {
     if (state == SCAN) return; tr = std::make_unique<trk::Tracker>(); tr->cal = cal; tr->o.async = true; tr->o.interleave = playing() ? rig::slurp(src + "/meta.json").find("\"interleave\": false") == string::npos : trig; epoch = 0; look_f = -1; nrate = skipped = 0; t_img.clear(); t_trk.clear(); t_lat.clear(); Coverage::Job j; j.rebuild = true; cov.put(j);
-    wakelock(true); if (nano.ok()) { nano.cmd("r" + std::to_string(a.rate)); nano.cmd("i1"); nano.cmd("m2"); nano.cmd("g"); lasers_on = true; } pairs.clear(); pairs.dropped = pairs.lonely = 0;
+    wakelock(true); if (nano.ok()) { nano.cmd("r" + std::to_string(a.rate)); nano.cmd("l1"); nano.cmd("i1"); nano.cmd("m2"); nano.cmd("g"); lasers_on = true; } pairs.clear(); pairs.dropped = pairs.lonely = 0;
     { std::lock_guard<std::mutex> l(sm); s.ok = false; s.lost_for = s.matches = s.frame = s.n_ok = s.n_dotf = 0; s.dist = -1; s.epoch = 0; s.saved.clear(); s.dotbuf.clear(); s.T = {}; }
     time_t now = time(nullptr); char d[64]; strftime(d, sizeof d, "/scan_%Y%m%d_%H%M%S", localtime(&now)); dir = a.scans + d; rec_on = (!playing() || a.record) && rec.start(dir, tr->o.interleave, a.rate, a.exp); rec_fail = (!playing() || a.record) && !rec_on; t_start = mono_ms(); state = SCAN; printf("scan started%s\n", rec_on ? (" -> " + dir).c_str() : ""); }
   string dir; bool rec_fail = false;
 
   static double pct(vector<double> v, double p) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, size_t(p * v.size()))]; }
   void end() {
-    state = FINISH; double wall = mono_ms() - t_start; if (nano.ok()) { nano.cmd("m0"); nano.cmd("i0"); nano.cmd("r" + std::to_string(IDLE_HZ)); lasers_on = false; } rec_on = false; rec.stop(); tr->finish(); refresh(true); cov.drain(); size_t pts = 0; for (auto &r : tr->rec) if (r.second.L) pts += r.second.L->size();
+    state = FINISH; double wall = mono_ms() - t_start; if (nano.ok()) { nano.cmd("m0"); nano.cmd("i0"); nano.cmd(preview ? "l1" : "l0"); nano.cmd("r" + std::to_string(IDLE_HZ)); lasers_on = false; } rec_on = false; rec.stop(); tr->finish(); refresh(true); cov.drain(); size_t pts = 0; for (auto &r : tr->rec) if (r.second.L) pts += r.second.L->size();
     char b[900]; snprintf(b, sizeof b, "frames %d in %.1f s, dot frames %d, tracked %d (%.1f%%), map dots %d, cloud %zu points\nimages %.2f ms typical (p95 %.2f), tracking %.2f (p95 %.2f), frame ready %.2f ms after arrival (p95 %.2f, worst %.1f); final cleanup %.0f ms\nskipped: %ld broken, %ld waiting too long, %ld without partner; recorded %ld images, %ld not written\n",
       tr->nf, wall / 1e3, tr->n_dotf, tr->n_ok, 100. * tr->n_ok / std::max(1, tr->n_dotf), tr->n_conf(), pts, pct(t_img, .5), pct(t_img, .95), pct(t_trk, .5), pct(t_trk, .95), pct(t_lat, .5), pct(t_lat, .95), pct(t_lat, 1), tr->t_final, skipped, pairs.dropped.load(), pairs.lonely.load(), rec.n.load(), rec.lost.load()); fputs(b, stdout);
     if (!playing() || a.record) { bool ok = save(b, pts); std::lock_guard<std::mutex> l(sm); s.saved = ok ? dir : "could not save the cloud"; } fflush(stdout); state = DONE; wakelock(false);
@@ -199,6 +200,7 @@ class Scanner {
     if (w == "quit") { g_quit = true; return; }      // the app closing us (no root: it can't just kill us and lose a running scan)
     if (w == "stop" && state == SCAN) end(); else if (w == "delete") del(c.second); else if (w == "replay") { size_t k = c.second.find(':'); replay(c.second.substr(0, k), k != string::npos && c.second.substr(k + 1) == "fast" ? 0 : 50); } else if (w == "export") exp_start(c.second); else if (!live) return; else if (w == "start" && state != SCAN && cam[0] && cam[1] && cam[0]->alive() && cam[1]->alive()) begin(); else if (state == SCAN) return;
     else if (w == "rescan") connect(); else if (w == "swap") { swap = !swap; pairs.clear(); rig::Recorder::mkdirs(a.scans); if (FILE *f = fopen((a.scans + "/swap").c_str(), "w")) { fputs(swap ? "1" : "0", f); fclose(f); } } else if (w == "exp") { a.exp = std::clamp(c.second == "-1" ? a.exp - std::max(1, a.exp / 5) : a.exp + std::max(1, a.exp / 5), 1, trig ? 9 : 330); for (auto &k : cam) if (k) k->exposure(a.exp); expo = a.exp; }      // triggered at 50 Hz: the laser is only on for the first ~0.9 ms
+    else if (w == "preview") { preview = c.second == "1"; if (nano.ok()) nano.cmd(preview ? "l1" : "l0"); }      // Cameras view open: light the dots
     else if (w == "lasers" && nano.ok()) { lasers_on = !lasers_on; nano.cmd(lasers_on ? "m1" : "m0"); } }
 
   // ---- past scans: list, cloud (thinned to at most `max` points), delete
@@ -245,7 +247,7 @@ class Scanner {
     if (r.path == "/cmd") { if (r.method != "POST" || !r.own) return {403, "text/plain", "no"}; auto w = r.q.find("do"), v = r.q.find("v"); if (w == r.q.end()) return {400, "text/plain", "do what?"}; std::lock_guard<std::mutex> l(cm); if (cmds.size() < 10) cmds.push_back({w->second, v == r.q.end() ? "" : v->second}); return {200, "application/json", "{}"}; }
     if (r.path == "/ping") { static const char *N[] = {"ready", "scanning", "finishing", "done"}; return {200, "text/plain", N[state]}; }      // for the app: is it up, is a scan running (without waking the rig)
     if (r.path == "/scans") return {200, "application/json", scans_json()}; if (r.path == "/cloud") { auto i = r.q.find("name"); return cloud(i == r.q.end() ? "" : i->second, num("max") ? num("max") : 2000000); }
-    if (r.path == "/status") { seen = mono_ms(); return {200, "application/json", status()}; } if (r.path == "/voxels") return {200, "application/octet-stream", cov.voxels(num("since"))}; if (r.path == "/levels") return {200, "application/octet-stream", cov.levels(num("since"))};
+    if (r.path == "/status") { if (!r.q.count("quiet")) seen = mono_ms(); return {200, "application/json", status()}; } if (r.path == "/voxels") return {200, "application/octet-stream", cov.voxels(num("since"))}; if (r.path == "/levels") return {200, "application/octet-stream", cov.levels(num("since"))};
     if (r.path == "/shapes") return {200, "application/json", "{\"ver\":0,\"cyl\":[],\"planes\":0,\"tiles\":0,\"secs\":0}"}; if (r.path == "/shapes_all") return {200, "application/json", "[]"}; if (r.path == "/dots") { std::lock_guard<std::mutex> l(sm); return {200, "application/octet-stream", s.dotbuf}; }
     if (r.path == "/preview") { rig::Jpeg j; { std::lock_guard<std::mutex> l(pm); j = shown[num("cam") & 1]; } if (!j) return {404, "text/plain", "no picture yet"}; return {200, "image/jpeg", string(j->begin(), j->end())}; }
     if (r.path == "/" || r.path == "/index.html") { Res o = file("viewer.html", "text/html; charset=utf-8"); size_t k = o.body.rfind("</body>"); if (o.code == 200 && k != string::npos) o.body.insert(k, "<script type=\"module\" src=\"./controls.js\"></script>\n"); return o; }

@@ -21,7 +21,7 @@ $('pipes').parentElement.style.display = $('shapes').style.display = 'none';    
 let st = {}, sent = 0;
 $('go').onclick = async () => { sent = Date.now(); $('go').disabled = true; if ($('cams').classList.contains('on')) history.back(); try { await send(st.state === 'scanning' ? 'stop' : 'start'); } catch (e) {} };
 $('lib').onclick = () => { location.href = 'library.html'; };
-const cams = on => { $('cams').classList.toggle('on', on); $('cam').classList.toggle('on', on); };
+const cams = on => { $('cams').classList.toggle('on', on); $('cam').classList.toggle('on', on); send('preview', on ? 1 : 0).catch(() => {}); };   // rings light the dots only while you look at the cameras
 $('cam').onclick = () => { if ($('cams').classList.contains('on')) history.back(); else { cams(true); history.pushState({ cams: 1 }, ''); } };   // Back closes the camera view
 addEventListener('popstate', () => cams(false));
 $('ctl').onclick = e => { const b = e.target.closest('button'); if (b) send(b.dataset.do, b.dataset.v || ''); };

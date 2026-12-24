@@ -109,7 +109,7 @@ $('expgo').onclick = async () => {
   $('expgo').disabled = true; $('expstate').textContent = 'Starting…';
   try { await fetch(`cmd?do=export&v=${encodeURIComponent(expScan.name + ':' + parts.join(','))}`, { method: 'POST', headers: { 'X-Scanner': '1' } }); } catch (e) {}
   const tick = async () => {
-    try { const x = (await (await fetch('status', { cache: 'no-store' })).json()).export;
+    try { const x = (await (await fetch('status?quiet=1', { cache: 'no-store' })).json()).export;      // quiet: don't wake the rig
       if (x.state === 'busy') $('expstate').textContent = `Exporting… ${x.pct}%`;
       else if (x.state === 'done' && x.name === expScan.name) { $('expstate').textContent = 'Saved: ' + x.file.replace('/data/media/0/', '').replace(/^Download\//, 'Download / '); if (window.ScannerApp) ScannerApp.exported(x.file); $('expgo').disabled = false; return; }
       else if (x.state === 'failed') { $('expstate').textContent = 'Failed: ' + x.error; $('expgo').disabled = false; return; }
