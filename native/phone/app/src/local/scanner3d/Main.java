@@ -57,7 +57,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class Main extends Activity {
     static final String URL = "http://127.0.0.1:8765/", START = "sh /data/local/scanner/start.sh", SOCK = "scanner3d.usb", PERM = "local.scanner3d.USB_PERMISSION";
-    FrameLayout root; LinearLayout menu; TextView note; Button live, past, modeBtn; WebView web;
+    FrameLayout root; LinearLayout menu; TextView note; Button live, past, cal, modeBtn; WebView web;
     SharedPreferences prefs; String mode;                        // "auto", "root", "noroot"
     boolean rootless;                                            // how the running program was started
     Process proc; final List<UsbDeviceConnection> conns = new ArrayList<>(); final List<String> kinds = new ArrayList<>(), names = new ArrayList<>(); LocalServerSocket srv;
@@ -70,7 +70,7 @@ public class Main extends Activity {
         menu = new LinearLayout(this); menu.setOrientation(LinearLayout.VERTICAL); menu.setGravity(Gravity.CENTER); int p = dp(32); menu.setPadding(p, p, p, p);
         TextView t = new TextView(this); t.setText("3D Scanner"); t.setTextSize(28); t.setTextColor(Color.WHITE); t.setGravity(Gravity.CENTER); menu.addView(t);
         note = new TextView(this); note.setTextSize(15); note.setTextColor(0xffb4bcc4); note.setGravity(Gravity.CENTER); note.setPadding(0, dp(12), 0, dp(20)); menu.addView(note);
-        live = button("Scan", v -> start("")); past = button("Past scans", v -> start("library.html"));
+        live = button("Scan", v -> start("")); past = button("Past scans", v -> start("library.html")); cal = button("Calibrate", v -> start("calibrate.html"));
         modeBtn = button("", v -> { mode = mode.equals("auto") ? "noroot" : mode.equals("noroot") ? "root" : "auto"; prefs.edit().putString("mode", mode).apply(); showMode(); }); modeBtn.setTextSize(14); showMode();
         root.addView(menu, new FrameLayout.LayoutParams(-1, -1)); setContentView(root);
         menu("Checking...", false);
@@ -83,7 +83,7 @@ public class Main extends Activity {
         Button x = new Button(this); x.setText(label); x.setAllCaps(false); x.setTextSize(18); LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(dp(280), dp(60)); l.topMargin = dp(10); menu.addView(x, l);
         x.setOnClickListener(f); return x;
     }
-    void menu(String text, boolean on) { menu.setVisibility(View.VISIBLE); note.setText(text); live.setEnabled(on); past.setEnabled(on); modeBtn.setEnabled(on); }
+    void menu(String text, boolean on) { menu.setVisibility(View.VISIBLE); note.setText(text); live.setEnabled(on); past.setEnabled(on); cal.setEnabled(on); modeBtn.setEnabled(on); }
     void say(String s) { runOnUiThread(() -> note.setText(s)); }
 
     void start(String path) {
@@ -115,7 +115,7 @@ public class Main extends Activity {
     String startRootless() {
         File ext = getExternalFilesDir(null), www = new File(getFilesDir(), "www"), calib = new File(ext, "calib.txt");
         try { copyAssets("www", www); } catch (IOException e) { return "Can't unpack the app's pages: " + e.getMessage(); }
-        if (!calib.exists()) return "No calibration yet.\nCopy this rig's calib.txt to\nAndroid/data/local.scanner3d/files/\n(native/phone/install.sh does it over adb).";
+        // no calib.txt yet is fine: the scanner starts uncalibrated and the Calibrate page makes one
         if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {     // Android 9+: no USB camera access without it
             say("Allow camera access (needed to use the USB cameras)"); camLatch = new CountDownLatch(1); runOnUiThread(() -> requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 1));
             try { camLatch.await(90, TimeUnit.SECONDS); } catch (InterruptedException e) { }
@@ -190,7 +190,7 @@ public class Main extends Activity {
 
     void page(String path) {
         menu.setVisibility(View.GONE); if (web != null) { web.loadUrl(URL + path); return; }
-        web = new WebView(this); web.setBackgroundColor(0xff111418); web.getSettings().setJavaScriptEnabled(true); web.getSettings().setAllowFileAccess(false);
+        web = new WebView(this); web.setBackgroundColor(0xff111418); web.getSettings().setJavaScriptEnabled(true); web.getSettings().setDomStorageEnabled(true); web.getSettings().setAllowFileAccess(false);
         web.setWebChromeClient(new WebChromeClient());                 // without it the page's confirm() dialogs (Delete) silently answer "no"
         web.addJavascriptInterface(new Bridge(), "ScannerApp");
         web.setWebViewClient(new WebViewClient() { @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !r.getUrl().toString().startsWith(URL); } });      // only ever our own page

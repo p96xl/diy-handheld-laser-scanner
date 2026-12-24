@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Calibrate</title>
+<style>
+  :root { --bg:#111418; --panel:#1a1f26; --text:#e8eaed; --muted:#9aa3ad; --line:#39414b; --green:#30a46c; --red:#e5484d; }
+  html,body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 -apple-system,system-ui,Segoe UI,Roboto,sans-serif; }
+  main { max-width:900px; margin:0 auto; padding:max(14px,env(safe-area-inset-top)) 12px 40px; }
+  h1 { font-size:22px; margin:6px 0 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .box { background:var(--panel); border:1px solid #262d36; border-radius:12px; padding:14px; margin:10px 0; }
+  .muted { color:var(--muted); font-size:13px; } ol { margin:6px 0 0; padding-left:20px; } li { margin:4px 0; }
+  button, a.btn { background:#232a33; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font-size:15px; text-decoration:none; display:inline-block; }
+  button:disabled { opacity:.45; } button.go { border-color:var(--green); color:#7fe0ae; }
+  input { background:#0d1014; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px; font-size:16px; width:110px; }
+  .cams { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px; }
+  .cam { position:relative; aspect-ratio:1280/800; background:#000; border-radius:8px; overflow:hidden; }
+  .cam img, .cam canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #state { font-size:16px; font-weight:600; margin:8px 0 4px; } #report { white-space:pre-wrap; font-size:13px; }
+  a:not(.btn) { color:#7cc4ff; } code { background:#0d1014; padding:1px 5px; border-radius:5px; font-size:13px; word-break:break-all; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+</style>
+</head>
+<body><main>
+<h1>Calibrate <span class="row"><a class="btn" href="library.html">Past scans</a><a class="btn" href="./">Scanner</a></span></h1>
+
+<div class="box" id="setup">
+  <b>Calibration measures exactly where the two cameras sit and how their lenses bend the picture.</b> Do it once, and
+  again whenever a lens or the frame has been touched.
+  <ol>
+    <li>Show the <a id="boardlink" href="board.png" target="_blank">calibration board</a> on another screen (laptop, TV,
+      tablet: full screen, brightness up) or print it. Keep it flat. On the other device it's at
+      <code>github.com/p96xl/diy-handheld-laser-scanner</code> &rarr; docs &rarr; calibration-board.png.</li>
+    <li>Measure the <b>width of all 9 squares</b> together with a ruler, in millimetres:
+      <span class="row" style="margin-top:6px"><input id="width" type="number" inputmode="decimal" placeholder="e.g. 252"> mm</span></li>
+    <li>Press Start, then move the rig around the board (or the board in front of the rig): near and far (30-60 cm),
+      tilted left, right, up and down, and into every corner of both pictures. It captures by itself when both cameras
+      see the board and you hold still for a moment.</li>
+  </ol>
+  <div class="row" style="margin-top:10px"><button id="start" class="go">Start</button><span class="muted" id="hint"></span></div>
+</div>
+
+<div class="box" id="live" hidden>
+  <div id="state">Starting…</div>
+  <div class="muted" id="sub"></div>
+  <div class="cams" style="margin-top:8px">
+    <div class="cam"><img id="ia" alt="camera A"><canvas id="ca" width="640" height="400"></canvas></div>
+    <div class="cam"><img id="ib" alt="camera B"><canvas id="cb" width="640" height="400"></canvas></div>
+  </div>
+  <div class="muted" style="margin-top:6px">Green dots: board corners seen now. Red areas: no captures there yet: get the board into them.</div>
+  <div class="row" style="margin-top:10px"><button id="calc" class="go" disabled>Calculate</button><button id="cancel">Cancel</button></div>
+</div>
+
+<div class="box" id="result" hidden><b>Result</b><div id="report"></div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const send = (what, v = '') => fetch(`cmd?do=${what}&v=${encodeURIComponent(v)}`, { method: 'POST', headers: { 'X-Scanner': '1' } });
+const store = (() => { try { return window.localStorage || {}; } catch (e) { return {}; } })();   // the app's WebView may have no storage
+$('width').value = store.boardWidth || '';
+let started = 0, last = {};
+$('start').onclick = async () => {
+  const w = parseFloat($('width').value); if (!(w > 30 && w < 2000)) { $('hint').textContent = 'Enter the width of the 9 squares in mm first.'; return; }
+  store.boardWidth = w; $('hint').textContent = 'Waking the cameras…'; started = Date.now();
+  for (let i = 0; i < 30; i++) { try { await send('cal_start', (w / 9).toFixed(3)); const c = await (await fetch('calib', { cache: 'no-store' })).json(); if (c.on) break; } catch (e) {} await new Promise(r => setTimeout(r, 500)); }
+};
+$('cancel').onclick = () => { send('cal_stop'); $('live').hidden = true; $('setup').hidden = false; $('hint').textContent = ''; };
+$('calc').onclick = () => { send('cal_solve'); $('calc').disabled = true; $('result').hidden = false; $('report').textContent = 'Calculating (10-30 s)…'; };
+
+function draw(i, cam, grid) {
+  const g = $(i ? 'cb' : 'ca').getContext('2d'), W = 640, H = 400, sx = W / 1280, sy = H / 800; g.clearRect(0, 0, W, H);
+  const [gx, gy] = grid; for (let k = 0; k < gx * gy; k++) { const x = (k % gx) * W / gx, y = Math.floor(k / gx) * H / gy, n = cam.cover[k];
+    g.fillStyle = n ? `rgba(48,164,108,${Math.min(.12 + n * .02, .3)})` : 'rgba(229,72,77,.22)'; g.fillRect(x + 1, y + 1, W / gx - 2, H / gy - 2); }
+  g.fillStyle = '#4cff9a'; for (let k = 0; k < cam.pts.length; k += 2) { g.beginPath(); g.arc(cam.pts[k] * sx, cam.pts[k + 1] * sy, 3, 0, 7); g.fill(); }
+}
+async function pics() {
+  if (!$('live').hidden && !document.hidden) for (const [c, id] of [[0, 'ia'], [1, 'ib']]) {
+    try { const r = await fetch(`preview?cam=${c}`, { cache: 'no-store' }); if (r.ok) { const u = URL.createObjectURL(await r.blob()), im = $(id), old = im.src; im.onload = () => old.startsWith('blob:') && URL.revokeObjectURL(old); im.src = u; } } catch (e) {} }
+  setTimeout(pics, 300);
+}
+async function poll() {
+  if (!document.hidden) try {
+    const c = await (await fetch('calib', { cache: 'no-store' })).json(); last = c;
+    if (!c.available) { $('setup').innerHTML = '<b>Calibration isn\'t in this build</b> (the Windows / Mac builds don\'t have it yet). Use the phone app or Linux.'; }
+    else {
+      if (c.on || c.busy) { $('setup').hidden = true; $('live').hidden = false; }
+      $('state').textContent = c.busy ? 'Calculating…' : c.on ? `${c.views} of ${c.need}+ views · ${c.msg}` : c.report ? 'Done' : 'Stopped';
+      $('sub').textContent = c.on ? `exposure ${(c.exposure / 10).toFixed(1)} ms (automatic)` : '';
+      $('calc').disabled = !c.on || c.views < c.need || c.busy;
+      if (c.cams) c.cams.forEach((cam, i) => draw(i, cam, c.grid));
+      if (c.report) { $('result').hidden = false; $('report').textContent = c.report; }
+      if (!c.on && !c.busy && c.report && c.saved) { $('live').hidden = true; $('setup').hidden = false; $('hint').textContent = 'Saved and in use. Start again to redo it.'; }
+      if (!c.on && !c.busy && !c.report && started && Date.now() - started > 15000) $('hint').textContent = 'The cameras didn\'t start: are both plugged in? (Scanner page shows what\'s missing)';
+      if (!c.calibrated && !c.on) $('hint').textContent ||= 'This rig isn\'t calibrated yet.';
+    }
+  } catch (e) {}
+  setTimeout(poll, document.hidden ? 1500 : 400);
+}
+poll(); pics();
+</script>
+</body>
+</html>

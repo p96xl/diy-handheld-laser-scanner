@@ -144,21 +144,24 @@ wall or the floor for `--check`.
 ## 7. Calibrate the cameras
 
 Calibration measures exactly where the cameras are relative to each other and how their lenses bend the image.
-Without it, nothing is measurable.
+Without it, nothing is measurable. **It's built into the app** (and the laptop scan page): no PC, no Linux needed.
 
-```bash
-.venv/bin/python tools/stereocal.py
-```
+1. Show the [calibration board](calibration-board.png) on another screen (laptop, TV, tablet: full screen, brightness
+   up) or print it, and keep it flat.
+2. Measure the **width of all 9 squares** with a ruler, in mm.
+3. In the app: **Calibrate**, type the width, **Start**. Move the rig around the board (or the board in front of the
+   rig): 30-60 cm away, tilted left / right / up / down, and into every corner of both pictures (the red areas). It
+   captures by itself whenever both cameras see the board and you hold still for a moment.
+4. After 15+ captures (up to 50), press **Calculate** (10-30 s). It shows the result, saves it, and uses it right away;
+   the previous calibration is kept as `calib.txt.bak`.
 
-1. It prints a web address. Open it on a tablet (or any screen you can prop up). It shows a checkerboard with markers.
-   Turn the screen brightness up and auto-lock off. Use "ruler" on that page to make sure the board's size is right.
-2. Move the **rig** around the board the way you'd scan (or move the tablet): different distances (30-60 cm), tilted
-   20-45° left, right, up, down, and covering every corner of both camera images. It captures on its own when both
-   cameras see the board sharply. 30-40 captures.
-3. Press **c**. It writes `config/calib/stereo_latest.yaml` and prints the error.
+**Good result:** error under ~0.6 px ("GOOD"). If it's much higher, it's almost always the frame moving between
+captures (see [Frame](#1-frame)), not you.
 
-**Good result:** each camera ~0.1 px, stereo under ~0.4 px. If the stereo error is much higher, it's almost always the
-frame moving between captures (see [Frame](#1-frame)), not you.
+The PC tool does the same thing with a board page served to a tablet: `.venv/bin/python tools/stereocal.py`, then
+`native/phone/install.sh` copies its result to the phone (only if it's newer than the phone's own calibration). The
+in-app calibrator uses the same board, the same steps and gives the same results (checked on the same captures:
+focal lengths within 0.05 %, camera spacing within 0.07 mm).
 
 ## 8a. Laptop mode
 

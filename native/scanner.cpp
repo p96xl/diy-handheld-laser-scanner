@@ -39,6 +39,9 @@ static const int SEND_FLAGS = 0;                         // macOS: SIGPIPE is ig
 #include "img.hpp"
 #include "rig.hpp"
 #include "export.hpp"
+#ifdef HAVE_CALIB
+#include "calib.hpp"                                    // calibration in the app (OpenCV); not in the Windows / Mac builds yet
+#endif
 using std::string; using std::vector; using trk::T4; using trk::V3; using rig::mono_ms;
 
 static std::atomic<bool> g_quit{false};
@@ -100,8 +103,8 @@ class Scanner {
  public:
   explicit Scanner(const Args &a) : a(a), cov(2) {}
   int run() {
-    if (!cal.load(a.calib.c_str())) { fprintf(stderr, "bad calibration file %s\n", a.calib.c_str()); return 1; }
-    expo = a.exp; for (int c = 0; c < 2; c++) im[c].calibrate(cal, c); swap = a.swap || rig::word(a.scans + "/swap") == "1";
+    calibrated = cal.load(a.calib.c_str()); if (!calibrated) printf("no calibration yet (%s): scanning is off until the rig is calibrated\n", a.calib.c_str());
+    expo = a.exp; if (calibrated) for (int c = 0; c < 2; c++) im[c].calibrate(cal, c); swap = a.swap || rig::word(a.scans + "/swap") == "1";
     web.handle = [this](const Req &r) { return answer(r); }; if (!web.start(a.port, a.lan)) { fprintf(stderr, "port %d is in use\n", a.port); return 1; }
     printf(a.lan ? "open http://localhost:%d (or this device's address from an iPad / PC: anyone on this network can)\n" : "open http://localhost:%d (this device only; --lan for other devices)\n", a.port); helper = std::thread([this] { trk::pin(trk::cores().fast_not_top, -10); work_b(); }); trk::pin(trk::cores().fast, -10); pairs.tol = 500. / a.rate;   // camera A + tracking on the fast cores (not the slow power-saving ones), camera B too
     if (!a.replay.empty()) { src = a.replay; src_pace = a.pace; pairs.lossless = a.pace <= 0; pairs.cap = a.pace <= 0 ? 8 : 30; begin(); if (!play.start(a.replay, a.pace, a.n, [this](int c, rig::Shot s) { got(c, std::move(s)); }, [this] { pairs.close(); })) { fprintf(stderr, "no recording in %s\n", a.replay.c_str()); g_quit = true; } } else { usb_rest(); puts("cameras + Nano asleep until the scan page is opened"); }
@@ -128,7 +131,7 @@ class Scanner {
     for (auto &h : hubs) for (auto &n : rig::ls("/sys/bus/usb/devices")) if (n == h || !n.compare(0, h.size() + 1, h + ".")) put(n); }
 
  private:
-  enum State { IDLE, SCAN, FINISH, DONE }; Args a; trk::Calib cal; img::Image im[2]; Coverage cov; Web web; rig::Pairer pairs; std::unique_ptr<rig::Cam> cam[2]; rig::Nano nano; rig::Recorder rec; rig::Playback play; std::unique_ptr<trk::Tracker> tr; std::atomic<int> state{IDLE}; std::atomic<bool> swap{false}; std::atomic<int> expo{9}; bool trig = false, lasers_on = false, preview = false;
+  enum State { IDLE, SCAN, FINISH, DONE }; Args a; trk::Calib cal; img::Image im[2]; Coverage cov; Web web; rig::Pairer pairs; std::unique_ptr<rig::Cam> cam[2]; rig::Nano nano; rig::Recorder rec; rig::Playback play; std::unique_ptr<trk::Tracker> tr; std::atomic<int> state{IDLE}; std::atomic<bool> swap{false}; std::atomic<int> expo{9}; bool trig = false, lasers_on = false, preview = false, calibrated = false;
   std::mutex pm; rig::Jpeg shown[2]; std::mutex cm; std::deque<std::pair<string, string>> cmds;
   // numbers for the page
   std::mutex sm; struct { bool ok = false; int lost_for = 0, matches = 0, frame = 0, n_ok = 0, n_dotf = 0, dist = -1, epoch = 0, dots[2] = {}; double speed = 0, fps = 0; T4 T; V3 c{0, 400, 0}; bool ready = false; string dotbuf; vector<std::pair<string, bool>> msg; string saved; double temp = 0; int batt = -1; } s;
@@ -147,11 +150,13 @@ class Scanner {
     for (auto &c : cam) c.reset(); pairs.clear(); cam_err.clear(); auto v = rig::find_cams(); if (!a.free && !nano.ok()) nano.open_(); trig = nano.ok();
     if (trig) { nano.cmd("s"); nano.cmd("r" + std::to_string(state == SCAN ? a.rate : IDLE_HZ)); nano.cmd("w0"); nano.cmd("x1"); nano.cmd("m0"); nano.cmd(preview ? "l1" : "l0"); nano.cmd("i0"); }      // ready: rings only while the Cameras view is open
     if (v.size() > 2) cam_err = std::to_string(v.size()) + " USB cameras found, using the first two"; for (size_t i = 0; i < v.size() && i < 2; i++) { cam[i] = std::make_unique<rig::Cam>(); cam[i]->info = v[i]; int k = i; cam[i]->sink = [this, k](rig::Shot f) { got(k, std::move(f)); }; bool ok = cam[i]->start(trig ? 120 : 30, a.exp, trig); printf("camera %zu: %s on USB %s: %s%s%s\n", i, v[i].node.c_str(), v[i].port.c_str(), ok ? "running" : cam[i]->error.c_str(), cam[i]->notes.empty() ? "" : " | ", cam[i]->notes.c_str()); }      // triggered: must be the 120 fps mode, at 30 they take every 2nd pulse
-    printf("Nano: %s\n", trig ? nano.banner.substr(0, 40).c_str() : nano.error.c_str()); if (trig) nano.cmd("g"); still_since = mono_ms(); pairs.clear(); pairs.dropped = pairs.lonely = 0; }      // frames that piled up while starting aren't "skipped"
+    printf("Nano: %s\n", trig ? nano.banner.substr(0, 40).c_str() : nano.error.c_str()); if (trig) nano.cmd("g"); still_since = mono_ms(); pairs.clear(); pairs.dropped = pairs.lonely = 0;
+    if (calibrating) { for (auto &c : cam) if (c) c->exposure(cal_exp); if (trig) nano.cmd("l0"); } }      // woke up mid-calibration: its settings again      // frames that piled up while starting aren't "skipped"
   string cam_err;
 
   void begin() {
-    if (state == SCAN) return; tr = std::make_unique<trk::Tracker>(); tr->cal = cal; tr->o.async = true; tr->o.interleave = playing() ? rig::slurp(src + "/meta.json").find("\"interleave\": false") == string::npos : trig; epoch = 0; look_f = -1; nrate = skipped = 0; t_img.clear(); t_trk.clear(); t_lat.clear(); Coverage::Job j; j.rebuild = true; cov.put(j);
+    // scanning needs a calibration (a replay may run uncalibrated: no harm)
+    if (state == SCAN || (!calibrated && !playing())) return; tr = std::make_unique<trk::Tracker>(); tr->cal = cal; tr->o.async = true; tr->o.interleave = playing() ? rig::slurp(src + "/meta.json").find("\"interleave\": false") == string::npos : trig; epoch = 0; look_f = -1; nrate = skipped = 0; t_img.clear(); t_trk.clear(); t_lat.clear(); Coverage::Job j; j.rebuild = true; cov.put(j);
     wakelock(true); if (nano.ok()) { nano.cmd("r" + std::to_string(a.rate)); nano.cmd("l1"); nano.cmd("i1"); nano.cmd("m2"); nano.cmd("g"); lasers_on = true; } pairs.clear(); pairs.dropped = pairs.lonely = 0;
     { std::lock_guard<std::mutex> l(sm); s.ok = false; s.lost_for = s.matches = s.frame = s.n_ok = s.n_dotf = 0; s.dist = -1; s.epoch = 0; s.saved.clear(); s.dotbuf.clear(); s.T = {}; }
     time_t now = time(nullptr); char d[64]; strftime(d, sizeof d, "/scan_%Y%m%d_%H%M%S", localtime(&now)); dir = a.scans + d; rec_on = (!playing() || a.record) && rec.start(dir, tr->o.interleave, a.rate, a.exp); rec_fail = (!playing() || a.record) && !rec_on; t_start = mono_ms(); state = SCAN; printf("scan started%s\n", rec_on ? (" -> " + dir).c_str() : ""); }
@@ -173,7 +178,11 @@ class Scanner {
     else if (!tr->placed.empty()) { Coverage::Job j; for (int f : tr->placed) { auto it = tr->rec.find(f); if (it != tr->rec.end() && it->second.L) j.f.push_back({it->second.T, it->second.L}); } cov.put(std::move(j)); } tr->placed.clear(); }
 
   void frame(rig::Shot *f) {
-    double t0 = mono_ms(); if (state != SCAN) { static double last = 0; if (t0 - last < 100) return; last = t0; if (both(0, f)) { std::lock_guard<std::mutex> l(sm); for (int c = 0; c < 2; c++) s.dots[c] = im[c].dots.size(); } return; }      // idle: just the dot count, 10x a second
+    double t0 = mono_ms();
+#ifdef HAVE_CALIB
+    if (state != SCAN && calibrating) { if (both(0, f)) { cb.frame(im[0].g.data(), im[1].g.data()); auto_exposure(); } return; }      // calibrating: every pair to the board detector
+#endif
+    if (state != SCAN) { static double last = 0; if (t0 - last < 100) return; last = t0; if (both(0, f)) { std::lock_guard<std::mutex> l(sm); for (int c = 0; c < 2; c++) s.dots[c] = im[c].dots.size(); } return; }      // idle: just the dot count, 10x a second
     if (!both(0, f)) { skipped++; return; } if (im[0].dots.size() + im[1].dots.size() < 3) both(1, nullptr); double t1 = mono_ms(); trk::Frame fr; fr.mean = im[0].mean; for (int c = 0; c < 2; c++) { fr.dots[c] = im[c].dots; fr.peaks[c] = im[c].peaks; }
     trk::Info in = tr->process(fr); int dist = -1; if (in.ok && !tr->placed.empty()) { auto &r = tr->rec[tr->placed.back()]; if (r.L && !r.L->empty()) { vector<double> z; for (auto &x : *r.L) z.push_back(trk::norm(x)); std::nth_element(z.begin(), z.begin() + z.size() / 2, z.end()); dist = z[z.size() / 2]; } } refresh(false); double t2 = mono_ms(); t_img.push_back(t1 - t0); t_trk.push_back(t2 - t1); if (!playing() || src_pace == 50) t_lat.push_back(t2 - std::max(f[0].ts, f[1].ts)); nrate++;
     std::lock_guard<std::mutex> l(sm); if (t2 - trate > 1000) { s.fps = nrate * 1e3 / (t2 - trate); trate = t2; nrate = 0; } s.frame = tr->nf; s.n_ok = tr->n_ok; s.n_dotf = tr->n_dotf; if (!in.dots) return; for (int c = 0; c < 2; c++) s.dots[c] = im[c].dots.size(); s.ok = in.ok; s.matches = in.match; s.lost_for = in.ok ? 0 : s.lost_for + 1; if (!in.ok) return; if (dist > 0) s.dist = s.dist < 0 ? dist : (int)std::lrint(s.dist + .15 * (dist - s.dist));      // smoothed: the two lasers alternate and hit at different depths
@@ -192,16 +201,46 @@ class Scanner {
     if (live) { int n = 0; for (int i = 0; i < 2; i++) if (cam[i]) { n++; if (!cam[i]->error.empty()) m.push_back({"Camera on USB " + cam[i]->info.port + ": " + cam[i]->error, true}); else if (now - cam[i]->last > 1500 && now - still_since > 3000) m.push_back({"Camera on USB " + cam[i]->info.port + (trig ? ": no pictures. Is its trigger wire on the Nano?" : ": no pictures"), true}); }
       if (n < 2) m.push_back({n ? "Only 1 camera found. Scanning needs both." : "No USB cameras found.", true}); if (!trig) m.push_back({"No Nano (" + nano.error + "): cameras not synced, no laser control.", true}); if (!cam_err.empty()) m.push_back({cam_err, true});
       bool gone = false; for (auto &c : cam) gone |= c && !c->alive(); if (state != SCAN && (gone || n < 2) && ++cam_retry >= 6) { cam_retry = 0; auto v = rig::find_cams(); if (gone || (int)v.size() > n) connect(); } }
+    if (!calibrated && !playing()) m.push_back({"Not calibrated yet: open Calibrate (start screen or Past scans) to set up this rig", true});
     if (state == SCAN) { if (rec_fail) m.push_back({"NOT RECORDING: can't write to " + a.scans, true}); else if (rec_on) { char b[96]; snprintf(b, sizeof b, "Recording: %ld images, %.0f GB free", rec.n.load(), rig::Recorder::free_gb(a.scans)); m.push_back({b, false}); } if (rec.full) m.push_back({"Storage almost full: recording stopped", true}); if (rec.lost && !rec.full) m.push_back({std::to_string(rec.lost.load()) + " images could not be written", true}); if (pairs.dropped > 0) m.push_back({std::to_string(pairs.dropped.load()) + " frames skipped live (still recorded)", false}); }
     double t = atof(rig::word("/sys/class/power_supply/battery/temp").c_str()) / 10; int b = -1; string cap = rig::word("/sys/class/power_supply/battery/capacity"); if (!cap.empty()) b = atoi(cap.c_str()); if (t > 43) m.push_back({"Phone is getting hot (" + std::to_string((int)t) + " C)", true}); if (b >= 0 && b < 15) m.push_back({"Battery " + std::to_string(b) + "%", true});
-    std::lock_guard<std::mutex> l(sm); if (state == DONE && !s.saved.empty()) m.push_back({"Saved: " + s.saved, false}); s.temp = t; s.batt = b; s.ready = both_ok; s.msg = std::move(m); }
+    std::lock_guard<std::mutex> l(sm); if (state == DONE && !s.saved.empty()) m.push_back({"Saved: " + s.saved, false}); s.temp = t; s.batt = b; s.ready = both_ok && calibrated; s.msg = std::move(m); }
 
   void command() { std::pair<string, string> c; { std::lock_guard<std::mutex> l(cm); if (cmds.empty()) return; c = cmds.front(); cmds.pop_front(); } bool live = !playing(); auto &w = c.first;
     if (w == "quit") { g_quit = true; return; }      // the app closing us (no root: it can't just kill us and lose a running scan)
-    if (w == "stop" && state == SCAN) end(); else if (w == "delete") del(c.second); else if (w == "replay") { size_t k = c.second.find(':'); replay(c.second.substr(0, k), k != string::npos && c.second.substr(k + 1) == "fast" ? 0 : 50); } else if (w == "export") exp_start(c.second); else if (!live) return; else if (w == "start" && state != SCAN && cam[0] && cam[1] && cam[0]->alive() && cam[1]->alive()) begin(); else if (state == SCAN) return;
+    if (w == "stop" && state == SCAN) end(); else if (w == "delete") del(c.second); else if (w == "replay") { size_t k = c.second.find(':'); replay(c.second.substr(0, k), k != string::npos && c.second.substr(k + 1) == "fast" ? 0 : 50); } else if (w == "export") exp_start(c.second); else if (!live) return; else if (w == "start" && state != SCAN && cam[0] && cam[1] && cam[0]->alive() && cam[1]->alive()) {
+#ifdef HAVE_CALIB
+      if (calibrating) cal_stop();
+#endif
+      begin(); } else if (state == SCAN) return;
     else if (w == "rescan") connect(); else if (w == "swap") { swap = !swap; pairs.clear(); rig::Recorder::mkdirs(a.scans); if (FILE *f = fopen((a.scans + "/swap").c_str(), "w")) { fputs(swap ? "1" : "0", f); fclose(f); } } else if (w == "exp") { a.exp = std::clamp(c.second == "-1" ? a.exp - std::max(1, a.exp / 5) : a.exp + std::max(1, a.exp / 5), 1, trig ? 9 : 330); for (auto &k : cam) if (k) k->exposure(a.exp); expo = a.exp; }      // triggered at 50 Hz: the laser is only on for the first ~0.9 ms
+#ifdef HAVE_CALIB
+    else if (w == "cal_start") cal_start(atof(c.second.c_str())); else if (w == "cal_stop") cal_stop(); else if (w == "cal_solve") cal_solve();
+#endif
+    else if (w == "cal_reload") cal_reload();
     else if (w == "preview") { preview = c.second == "1"; if (nano.ok()) nano.cmd(preview ? "l1" : "l0"); }      // Cameras view open: light the dots
     else if (w == "lasers" && nano.ok()) { lasers_on = !lasers_on; nano.cmd(lasers_on ? "m1" : "m0"); } }
+
+  // ---- calibration in the app: board on any screen or paper, both cameras; the result replaces calib.txt (old one kept as .bak)
+  bool calibrating = false; int cal_exp = 30, ae_n = 0; std::thread cal_th; std::atomic<bool> cal_busy{false};
+#ifdef HAVE_CALIB
+  calib::Calibrator cb;
+  void cal_start(double square_mm) {
+    if (calibrating || state == SCAN || square_mm < 3 || square_mm > 200 || cal_busy || !cam[0] || !cam[1]) return; cb.begin(square_mm); calibrating = true; cal_exp = 30;
+    if (nano.ok()) { nano.cmd("m0"); nano.cmd("l0"); nano.cmd("r" + std::to_string(IDLE_HZ)); } for (auto &c : cam) if (c) c->exposure(cal_exp); printf("calibration started, square %.2f mm\n", square_mm); }
+  void cal_stop() { calibrating = false; cb.stop(); for (auto &c : cam) if (c) c->exposure(a.exp); if (nano.ok()) nano.cmd(preview ? "l1" : "l0"); }
+  void auto_exposure() {                                              // the board is lit by the room / its screen, not the rings: bright 99th percentile ~190
+    if (++ae_n % 5) return; vector<uint8_t> v; v.reserve(16000); for (size_t i = 0; i < im[0].g.size(); i += 61) v.push_back(im[0].g[i]); std::nth_element(v.begin(), v.begin() + v.size() * 99 / 100, v.end()); int p = std::max<int>(v[v.size() * 99 / 100], 1);
+    int e = std::clamp((int)std::lround(cal_exp * 190.0 / p), 3, 400); if (std::abs(e - cal_exp) * 10 < cal_exp) return; cal_exp = (cal_exp + e) / 2; for (auto &c : cam) if (c) c->exposure(cal_exp); }
+  void cal_solve() {
+    if (cal_busy) return; if (cal_th.joinable()) cal_th.join(); cal_busy = true; calibrating = false; cb.stop(); for (auto &c : cam) if (c) c->exposure(a.exp);
+    cal_th = std::thread([this] { trk::pin(trk::cores().fast); double v[101]; bool ok = cb.solve(v);
+      if (ok) { string tmp = a.calib + ".new"; FILE *f = fopen(tmp.c_str(), "w"); bool w = f; if (f) { for (double x : v) w &= fprintf(f, "%.17g\n", x) > 0; w &= !fclose(f); }
+        if (w) { std::error_code e; std::filesystem::copy_file(a.calib, a.calib + ".bak", std::filesystem::copy_options::overwrite_existing, e); std::filesystem::rename(tmp, a.calib, e); w = !e; }
+        if (w) { std::lock_guard<std::mutex> l(cm); cmds.push_back({"cal_reload", ""}); } printf("calibration %s: %s\n", w ? "saved" : "NOT saved", a.calib.c_str()); }
+      cal_busy = false; }); }
+#endif
+  void cal_reload() { trk::Calib c2; if (!c2.load(a.calib.c_str())) return; cal = c2; for (int c = 0; c < 2; c++) im[c].calibrate(cal, c); calibrated = true; puts("new calibration loaded"); }
 
   // ---- past scans: list, cloud (thinned to at most `max` points), delete
   static bool scan_name(const string &n) { if (n.size() < 6 || n.size() > 64 || n.compare(0, 5, "scan_")) return false; for (char c : n) if (!isalnum((unsigned char)c) && c != '_') return false; return true; }
@@ -245,6 +284,13 @@ class Scanner {
   Res answer(const Req &r) {
     auto num = [&](const char *k) { auto i = r.q.find(k); return i == r.q.end() ? 0ul : strtoul(i->second.c_str(), nullptr, 10); };
     if (r.path == "/cmd") { if (r.method != "POST" || !r.own) return {403, "text/plain", "no"}; auto w = r.q.find("do"), v = r.q.find("v"); if (w == r.q.end()) return {400, "text/plain", "do what?"}; std::lock_guard<std::mutex> l(cm); if (cmds.size() < 10) cmds.push_back({w->second, v == r.q.end() ? "" : v->second}); return {200, "application/json", "{}"}; }
+    if (r.path == "/calib") { seen = mono_ms();
+#ifdef HAVE_CALIB
+      string j = cb.json(); j.insert(1, string("\"available\":true,\"busy\":") + (cal_busy ? "true" : "false") + ",\"calibrated\":" + (calibrated ? "true" : "false") + ",\"exposure\":" + std::to_string(cal_exp) + ","); return {200, "application/json", j};
+#else
+      return {200, "application/json", string("{\"available\":false,\"calibrated\":") + (calibrated ? "true" : "false") + "}"};
+#endif
+    }
     if (r.path == "/ping") { static const char *N[] = {"ready", "scanning", "finishing", "done"}; return {200, "text/plain", N[state]}; }      // for the app: is it up, is a scan running (without waking the rig)
     if (r.path == "/scans") return {200, "application/json", scans_json()}; if (r.path == "/cloud") { auto i = r.q.find("name"); return cloud(i == r.q.end() ? "" : i->second, num("max") ? num("max") : 2000000); }
     if (r.path == "/status") { if (!r.q.count("quiet")) seen = mono_ms(); return {200, "application/json", status()}; } if (r.path == "/voxels") return {200, "application/octet-stream", cov.voxels(num("since"))}; if (r.path == "/levels") return {200, "application/octet-stream", cov.levels(num("since"))};
@@ -252,6 +298,8 @@ class Scanner {
     if (r.path == "/preview") { rig::Jpeg j; { std::lock_guard<std::mutex> l(pm); j = shown[num("cam") & 1]; } if (!j) return {404, "text/plain", "no picture yet"}; return {200, "image/jpeg", string(j->begin(), j->end())}; }
     if (r.path == "/" || r.path == "/index.html") { Res o = file("viewer.html", "text/html; charset=utf-8"); size_t k = o.body.rfind("</body>"); if (o.code == 200 && k != string::npos) o.body.insert(k, "<script type=\"module\" src=\"./controls.js\"></script>\n"); return o; }
     if (r.path == "/library.html" || r.path == "/library") return file("library.html", "text/html; charset=utf-8");
+    if (r.path == "/calibrate.html" || r.path == "/calibrate") return file("calibrate.html", "text/html; charset=utf-8");
+    if (r.path == "/board.png") return file("board.png", "image/png");
     for (const char *n : {"controls.js", "three.module.min.js", "OrbitControls.js"}) if (r.path == string("/") + n) return file(n, "text/javascript"); return {404, "text/plain", "not found"}; }
 
   string status() {

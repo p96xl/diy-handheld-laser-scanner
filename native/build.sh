@@ -22,5 +22,8 @@ if [ ! -f "$J/libjpeg.a" ]; then
      -DCMAKE_INSTALL_PREFIX="$J/inst" -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=0 -DWITH_TURBOJPEG=0 -DWITH_SIMD=$SIMD "../libjpeg-turbo-$JV" > log && PYTHONPATH=$B/cm "$B/cm/bin/ninja" jpeg-static >> log)
 fi
 P=${PROG:-scanner}
-"$B/zig/ziglang/zig" c++ -target $T $CPU -s -std=c++20 -O3 -I"$B/libjpeg-turbo-$JV/src" -I"$J" "$P.cpp" "$J/libjpeg.a" $LINK -o "bin/$P-$OUT"
+CV=""                                                              # OpenCV (calibration in the app): phone + Linux builds of the scanner
+if [ "$P" = scanner ] && [ "$SYS" = Linux ]; then O=$B/opencv-$T/inst; [ -f "$O/lib/libopencv_core.a" ] || ./build-opencv.sh $T >/dev/null
+  CV="-DHAVE_CALIB -I$O/include/opencv4 $O/lib/libopencv_objdetect.a $O/lib/libopencv_calib3d.a $O/lib/libopencv_features2d.a $O/lib/libopencv_flann.a $O/lib/libopencv_imgproc.a $O/lib/libopencv_core.a $O/lib/opencv4/3rdparty/libzlib.a"; fi
+"$B/zig/ziglang/zig" c++ -target $T $CPU -s -std=c++20 -O3 -I"$B/libjpeg-turbo-$JV/src" -I"$J" "$P.cpp" "$J/libjpeg.a" $CV $LINK -o "bin/$P-$OUT"
 echo "native/bin/$P-$OUT"

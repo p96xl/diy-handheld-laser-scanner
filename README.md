@@ -53,8 +53,8 @@ It works the same way the expensive laser scanners do:
   points land in the right place in one shared 3D model.
 - **A phone or a laptop** runs all of it, live, 50 frames per second, and shows the model growing while you scan.
 
-> **Heads-up:** you'll need a soldering iron and a Linux computer for the one-time setup (flashing the Arduino,
-> calibrating the cameras). After that you can scan from the laptop, or from a phone with nothing else attached.
+> **Heads-up:** you'll need a soldering iron, a way to flash the Arduino (the Arduino IDE on any computer), and once, a
+> computer with adb to install the app. Calibration happens in the app. After that, scanning is phone-only (or laptop).
 
 ## Phone or laptop?
 
@@ -182,8 +182,9 @@ The whole process, with pictures and wiring, is in **[docs/BUILD.md](docs/BUILD.
 2. **Wiring:** Nano D9/D10 → camera triggers, A0/A2 → laser MOSFETs, A4 → LED MOSFET. One shared ground for everything.
 3. **Flash the Arduino** with [`firmware/trigger_nano`](firmware/trigger_nano/trigger_nano.ino).
 4. **Focus and test** on a PC: `tools/realscan.py --focus`, then `--hwtest` (every laser and ring OK/FAIL per camera).
-5. **Calibrate** the cameras on a PC with `tools/stereocal.py` (it shows a checkerboard on any tablet or screen; you move
-   the rig around it for a couple of minutes).
+5. **Calibrate** in the app (or on the scan page in laptop mode): show the [board](docs/calibration-board.png) on any
+   screen or print it, type in its measured width, and move the rig around it for a couple of minutes. No PC needed.
+   (The PC tool `tools/stereocal.py` still works too.)
 6. **Laptop mode:** `native/laptop.sh` and open http://localhost:8765. **Phone mode:** run `native/phone/install.sh` (any phone; with
    root it also installs the slightly more efficient rooted engine). "3D Scanner" appears in the app drawer.
 
@@ -269,7 +270,8 @@ common ones:
 | Cameras | ✅ V4L2 | 🧪 Media Foundation, written, **untested** | ❌ not yet (needs raw UVC control requests) |
 | Arduino (Nano) | ✅ | 🧪 COM port, written, **untested** | 🧪 serial port, written, **untested** |
 | Scan page, Past scans | ✅ | 🧪 builds | 🧪 builds |
-| Calibration + PC tools (Python) | ✅ | ❌ use Linux-only `v4l2-ctl` | ❌ same |
+| Calibration in the app | ✅ | ❌ not in this build yet | ❌ |
+| PC tools (Python) | ✅ | ❌ use Linux-only `v4l2-ctl` | ❌ same |
 
 **Trying it on Windows:** build the kit on Linux with `native/package.sh win` (it bundles the program, the pages and your
 calibration), copy the zip over, unzip, plug in the rig and double-click **1-check-hardware.bat**. That's a 5-second
@@ -402,7 +404,6 @@ the car's fenders. Both get better with the stiffer frame.
   scanning from the laptop so far was done with the Python version (`tools/dottrack.py`). Windows/macOS: work in
   progress, see [above](#windows-and-mac-work-in-progress).
 - **Needs dots.** Fewer than ~4 dots in view of both cameras and tracking is lost.
-- **Calibration needs a PC** (for now).
 - Next: metal frame, one power bank for everything, mesh/STL export on the phone.
 
 ---

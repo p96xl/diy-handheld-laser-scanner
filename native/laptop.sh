@@ -11,8 +11,9 @@ case $(uname -m) in x86_64) A=x86_64; T=x86;; aarch64|arm64) A=aarch64; T=arm;; 
 [ -x bin/scanner-$A ] && [ bin/scanner-$A -nt scanner.cpp ] && [ bin/scanner-$A -nt track.hpp ] || ./build.sh $T
 W=../runs/laptop; mkdir -p "$W/www" ../runs/scans
 cp www/* ../scansim/live_static/{viewer.html,three.module.min.js,OrbitControls.js} "$W/www/"
-[ -f ../config/calib/stereo_latest.yaml ] || { echo "no calibration yet: run tools/stereocal.py first (see docs/BUILD.md)"; exit 1; }
-../.venv/bin/python -c "import sys; sys.path[:0]=['.']; import features, pathlib; features.write_calib(pathlib.Path('$W/calib.txt'))"
+# calibration: the in-app one (Calibrate page) is kept; a newer PC one (tools/stereocal.py) replaces it
+if [ -f ../config/calib/stereo_latest.yaml ] && [ ! "$W/calib.txt" -nt ../config/calib/stereo_latest.yaml ]; then ../.venv/bin/python -c "import sys; sys.path[:0]=['.']; import features, pathlib; features.write_calib(pathlib.Path('$W/calib.txt'))"; fi
+[ -f "$W/calib.txt" ] || echo "not calibrated yet: open http://localhost:8765/calibrate.html once it's running"
 R=(); [ "${1:-}" = demo ] && { R=(--replay "$2" --pace 50); shift 2; }
 echo "open http://localhost:8765 in a browser (Ctrl+C here to quit; a running scan is saved first)"
 exec bin/scanner-$A --calib "$W/calib.txt" --www "$W/www" --scans ../runs/scans "${R[@]}" "$@"
