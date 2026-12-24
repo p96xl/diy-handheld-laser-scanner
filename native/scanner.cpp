@@ -34,6 +34,7 @@ static const int SEND_FLAGS = 0;                         // macOS: SIGPIPE is ig
 #endif
 #ifdef __linux__
 #include <sys/prctl.h>
+#include <ucontext.h>
 #endif
 #include "img.hpp"
 #include "rig.hpp"
@@ -73,7 +74,13 @@ class Web {
     WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return false;
 #endif
     fd = socket(AF_INET, SOCK_STREAM, 0); if (fd == NO_SOCK) return false; int y = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&y, sizeof y); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(lan ? INADDR_ANY : INADDR_LOOPBACK); if (bind(fd, (sockaddr *)&a, sizeof a) || listen(fd, 32)) return false;
-    std::thread([this] { trk::pin(trk::cores().all); while (!g_quit) { sock_t c = accept(fd, nullptr, nullptr); if (c == NO_SOCK) { rig::sleep_ms(20); continue; } if (active >= 32) { sock_close(c); continue; } active++; std::thread([this, c] { serve(c); sock_close(c); active--; }).detach(); } }).detach(); return true; }
+    std::thread([this] { trk::pin(trk::cores().all); while (!g_quit) { sock_t c =
+#ifdef __linux__
+        accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);      // not accept(): Android's app sandbox only allows accept4
+#else
+        accept(fd, nullptr, nullptr);
+#endif
+       if (c == NO_SOCK) { rig::sleep_ms(20); continue; } if (active >= 32) { sock_close(c); continue; } active++; std::thread([this, c] { serve(c); sock_close(c); active--; }).detach(); } }).detach(); return true; }
  private:
   sock_t fd = NO_SOCK; std::atomic<int> active{0};
   void serve(sock_t c) { sock_timeout(c, 10); int y = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&y, sizeof y); string s; char b[4096];
@@ -138,7 +145,7 @@ class Scanner {
   void connect() {
     for (auto &c : cam) c.reset(); pairs.clear(); cam_err.clear(); auto v = rig::find_cams(); if (!a.free && !nano.ok()) nano.open_(); trig = nano.ok();
     if (trig) { nano.cmd("s"); nano.cmd("r" + std::to_string(state == SCAN ? a.rate : IDLE_HZ)); nano.cmd("w0"); nano.cmd("x1"); nano.cmd("m0"); nano.cmd("l1"); nano.cmd("i0"); }
-    if (v.size() > 2) cam_err = std::to_string(v.size()) + " USB cameras found, using the first two"; for (size_t i = 0; i < v.size() && i < 2; i++) { cam[i] = std::make_unique<rig::Cam>(); cam[i]->info = v[i]; int k = i; cam[i]->sink = [this, k](rig::Shot f) { got(k, std::move(f)); }; bool ok = cam[i]->start(trig ? 120 : 30, a.exp, trig); printf("camera %zu: %s on USB %s: %s\n", i, v[i].node.c_str(), v[i].port.c_str(), ok ? "running" : cam[i]->error.c_str()); }      // triggered: must be the 120 fps mode, at 30 they take every 2nd pulse
+    if (v.size() > 2) cam_err = std::to_string(v.size()) + " USB cameras found, using the first two"; for (size_t i = 0; i < v.size() && i < 2; i++) { cam[i] = std::make_unique<rig::Cam>(); cam[i]->info = v[i]; int k = i; cam[i]->sink = [this, k](rig::Shot f) { got(k, std::move(f)); }; bool ok = cam[i]->start(trig ? 120 : 30, a.exp, trig); printf("camera %zu: %s on USB %s: %s%s%s\n", i, v[i].node.c_str(), v[i].port.c_str(), ok ? "running" : cam[i]->error.c_str(), cam[i]->notes.empty() ? "" : " | ", cam[i]->notes.c_str()); }      // triggered: must be the 120 fps mode, at 30 they take every 2nd pulse
     printf("Nano: %s\n", trig ? nano.banner.substr(0, 40).c_str() : nano.error.c_str()); if (trig) nano.cmd("g"); still_since = mono_ms(); pairs.clear(); pairs.dropped = pairs.lonely = 0; }      // frames that piled up while starting aren't "skipped"
   string cam_err;
 
@@ -174,6 +181,9 @@ class Scanner {
     if (tr->n_ok % 10 == 0) { s.dotbuf.clear(); for (size_t i = 0; i < tr->pos.size(); i++) if (tr->conf(i)) { V3 p = disp(tr->pos[i]); float q[3] = {(float)p.x, (float)p.y, (float)p.z}; s.dotbuf.append((char *)q, 12); } } }
 
   void health() {                                                     // twice a second: what the person holding it needs to know
+#ifdef __linux__
+    if (!rig::usb_socket().empty() && getppid() == 1) { puts("the app is gone: quitting"); g_quit = true; }      // no root: we're the app's child; don't outlive it
+#endif
     if (a.replay.empty()) { bool want = !playing() && (mono_ms() - seen < IDLE_MS || state == SCAN || state == FINISH);       // the scan page asks for /status a few times a second
       if (asleep && want) { asleep = false; puts("scan page open: waking cameras + Nano"); connect(); } else if (!asleep && !want) { puts("nobody watching: cameras + Nano asleep"); rest(); } }
     vector<std::pair<string, bool>> m; bool live = !playing() && !asleep, both_ok = cam[0] && cam[1] && cam[0]->alive() && cam[1]->alive(); double now = mono_ms();
@@ -186,6 +196,7 @@ class Scanner {
     std::lock_guard<std::mutex> l(sm); if (state == DONE && !s.saved.empty()) m.push_back({"Saved: " + s.saved, false}); s.temp = t; s.batt = b; s.ready = both_ok; s.msg = std::move(m); }
 
   void command() { std::pair<string, string> c; { std::lock_guard<std::mutex> l(cm); if (cmds.empty()) return; c = cmds.front(); cmds.pop_front(); } bool live = !playing(); auto &w = c.first;
+    if (w == "quit") { g_quit = true; return; }      // the app closing us (no root: it can't just kill us and lose a running scan)
     if (w == "stop" && state == SCAN) end(); else if (w == "delete") del(c.second); else if (w == "replay") { size_t k = c.second.find(':'); replay(c.second.substr(0, k), k != string::npos && c.second.substr(k + 1) == "fast" ? 0 : 50); } else if (w == "export") exp_start(c.second); else if (!live) return; else if (w == "start" && state != SCAN && cam[0] && cam[1] && cam[0]->alive() && cam[1]->alive()) begin(); else if (state == SCAN) return;
     else if (w == "rescan") connect(); else if (w == "swap") { swap = !swap; pairs.clear(); rig::Recorder::mkdirs(a.scans); if (FILE *f = fopen((a.scans + "/swap").c_str(), "w")) { fputs(swap ? "1" : "0", f); fclose(f); } } else if (w == "exp") { a.exp = std::clamp(c.second == "-1" ? a.exp - std::max(1, a.exp / 5) : a.exp + std::max(1, a.exp / 5), 1, trig ? 9 : 330); for (auto &k : cam) if (k) k->exposure(a.exp); expo = a.exp; }      // triggered at 50 Hz: the laser is only on for the first ~0.9 ms
     else if (w == "lasers" && nano.ok()) { lasers_on = !lasers_on; nano.cmd(lasers_on ? "m1" : "m0"); } }
@@ -269,7 +280,7 @@ int main(int ac, char **av) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
 #endif
   bool probe_only = false;
-  for (int i = 1; i < ac; i++) { string k = av[i]; auto v = [&]() -> string { if (++i >= ac) { fprintf(stderr, "%s needs a value\n", k.c_str()); exit(2); } return av[i]; }; if (k == "--calib") a.calib = v(); else if (k == "--www") a.www = v(); else if (k == "--scans") a.scans = v(); else if (k == "--port") a.port = stoi(v()); else if (k == "--rate") a.rate = stoi(v()); else if (k == "--exp") a.exp = stoi(v()); else if (k == "--swap") a.swap = true; else if (k == "--free") a.free = true; else if (k == "--replay") a.replay = v(); else if (k == "--pace") a.pace = stod(v()); else if (k == "-n") a.n = stol(v()); else if (k == "--record") a.record = true; else if (k == "--exit") a.exit = true; else if (k == "--lan") a.lan = true; else if (k == "--exports") a.exports = v(); else if (k == "--probe") probe_only = true; else { fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; } }
+  for (int i = 1; i < ac; i++) { string k = av[i]; auto v = [&]() -> string { if (++i >= ac) { fprintf(stderr, "%s needs a value\n", k.c_str()); exit(2); } return av[i]; }; if (k == "--calib") a.calib = v(); else if (k == "--www") a.www = v(); else if (k == "--scans") a.scans = v(); else if (k == "--port") a.port = stoi(v()); else if (k == "--rate") a.rate = stoi(v()); else if (k == "--exp") a.exp = stoi(v()); else if (k == "--swap") a.swap = true; else if (k == "--free") a.free = true; else if (k == "--replay") a.replay = v(); else if (k == "--pace") a.pace = stod(v()); else if (k == "-n") a.n = stol(v()); else if (k == "--record") a.record = true; else if (k == "--exit") a.exit = true; else if (k == "--lan") a.lan = true; else if (k == "--exports") a.exports = v(); else if (k == "--usb-socket") rig::usb_socket() = v(); else if (k == "--probe") probe_only = true; else { fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; } }
   if (probe_only) return probe(a);
   if (a.exports.empty()) a.exports = a.scans + "/exports";
   if (a.calib.empty() || a.www.empty()) { fprintf(stderr, "needs --calib and --www (see the top of scanner.cpp)\n"); return 2; }
@@ -279,6 +290,12 @@ int main(int ac, char **av) {
   signal(SIGPIPE, SIG_IGN); struct sigaction sa{}; sa.sa_handler = [](int) { g_quit = true; }; sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); sigaction(SIGHUP, &sa, nullptr);
 #endif
 #ifdef __linux__
+#if defined(__aarch64__)
+  { struct sigaction sy{}; sy.sa_flags = SA_SIGINFO; sy.sa_sigaction = [](int, siginfo_t *si, void *uc) {             // Android apps run under a seccomp filter: a blocked system call
+      static unsigned char seen[512]; int nr = si->si_syscall; if (nr >= 0 && nr < 512 && !seen[nr]) { seen[nr] = 1; char b[64]; int n = snprintf(b, sizeof b, "blocked system call %d (made it fail instead)\n", nr); [[maybe_unused]] ssize_t w = write(1, b, n); }   // would kill us; log it and return -ENOSYS
+      ((ucontext_t *)uc)->uc_mcontext.regs[0] = (unsigned long)-ENOSYS; };
+    sigaction(SIGSYS, &sy, nullptr); }
+#endif
   prctl(PR_SET_TIMERSLACK, 1000UL);                     // Android wakes background sleepers ~50 ms late otherwise
 #endif
   int r = (new Scanner(a))->run();                  // never freed: web requests may still be using it while the process ends

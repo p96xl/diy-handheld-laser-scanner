@@ -187,10 +187,11 @@ ported from it and checked against it.
 
 ## 8b. Phone mode
 
-**Root.** The scanner needs root to use the USB cameras directly. Rooting is different for every phone, usually means
-unlocking the bootloader (which **wipes the phone**), and may affect warranty or banking apps. Follow
-[Magisk's official guide](https://topjohnwu.github.io/Magisk/install.html) for your model. Tested: Nothing Phone 2,
-Android 15.
+**Root is optional.** Without root the app asks for access to the cameras and the Arduino the first time (tick
+"always"), and runs the scanner engine itself. With root (Magisk) it uses the kernel's camera driver and USB sleep,
+which is a bit easier on the battery. Rooting usually means unlocking the bootloader (which **wipes the phone**); see
+[Magisk's guide](https://topjohnwu.github.io/Magisk/install.html) if you want it. Tested: Nothing Phone 2, Android 15,
+both ways.
 
 **Developer options:** Settings → About → tap *Build number* 7 times. Then in Developer options turn on *USB
 debugging* (or *Wireless debugging* if the phone's only USB port will be busy with the hub, like mine).
@@ -202,7 +203,8 @@ adb pair <phone ip>:<pairing port>      # wireless debugging only, once: code is
 native/phone/install.sh                  # builds if needed, copies program + calibration + pages, installs the app
 ```
 
-The first run downloads its compilers (zig, a JDK and the Android build tools, ~1 GB) into
+It installs the app (which carries the scanner engine) and this rig's calibration; on a rooted phone also the rooted
+engine. The first run downloads its compilers (zig, a JDK and the Android build tools, ~1 GB) into
 `~/.local/share/scanner-build`. **Re-run `install.sh` every time you recalibrate**: it converts and copies
 `config/calib/stereo_latest.yaml` to the phone.
 

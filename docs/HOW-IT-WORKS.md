@@ -133,6 +133,16 @@ underneath, like it would on a laptop.
   (so opening it doesn't reset the Nano). On a laptop it uses `/dev/ttyUSB*` normally.
 - **USB bandwidth:** each camera in 120 fps mode reserves 3072 bytes per 125 µs microframe; two of them on one USB 2.0
   hub fit (just). Measured on the phone: both at 120.7 fps, no bad frames.
+- **Without root** (`native/rig_uvc.hpp`): the app asks Android for the devices (USB permission; Android 9+ also wants the
+  camera permission before it will offer a USB camera), opens them and starts the engine (shipped in the APK as
+  `libscanner.so`) as its own child process, handing over the open USB file descriptors on a local socket (SCM_RIGHTS).
+  The engine then does uvcvideo's job in user space: reads the descriptors, VS_PROBE/COMMIT for MJPEG 1280×800 at 120
+  fps, picks the smallest isochronous alt setting that fits (3072 B per microframe), queues 12 iso transfers (as large
+  as the kernel will allocate: 96 KB failed on the phone, 48 KB works), reassembles frames from the UVC payload headers
+  (FID / EOF / error bits) and sets exposure and "focus auto" (= trigger mode) with class control requests. It takes the
+  cameras from the kernel driver only while streaming and gives them back after. Android's app sandbox has a seccomp
+  filter (it killed the first version over `accept`; the engine now uses `accept4` and turns any other blocked call into
+  an error instead of a crash). Cost: about 2x the CPU of the kernel driver while the cameras run.
 - **UI:** the program serves its own web page (status, live voxels, previews, controls, past scans). The Android app is
   a WebView on `localhost` that starts and stops the program through `su`. By default it's only reachable from the
   device itself; `--lan` opens it to the network (anyone there could then switch the lasers, hence off by default).

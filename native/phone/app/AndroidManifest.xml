@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.scanner3d" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.scanner3d" android:versionCode="2" android:versionName="1.1">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
   <uses-permission android:name="android.permission.INTERNET"/>
-  <application android:label="3D Scanner" android:icon="@mipmap/icon" android:theme="@style/App" android:allowBackup="false" android:networkSecurityConfig="@xml/net">
+  <!-- since Android 9, USB access to a USB camera is only offered to apps that have the camera permission -->
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+  <!-- extractNativeLibs: the scanner program ships as lib/arm64-v8a/libscanner.so and is run as its own process (no root needed) -->
+  <application android:label="3D Scanner" android:icon="@mipmap/icon" android:theme="@style/App" android:allowBackup="false" android:networkSecurityConfig="@xml/net" android:extractNativeLibs="true">
     <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+      <!-- plugging the rig in offers "open 3D Scanner"; ticking "always" grants USB access for good (no root needed) -->
+      <intent-filter><action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"/></intent-filter>
+      <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/usb"/>
     </activity>
   </application>
 </manifest>

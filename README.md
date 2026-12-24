@@ -1,6 +1,6 @@
 # A handheld 3D laser scanner that runs on a phone or a laptop
 
-Two little camera boards, two red laser lines and a $5 Arduino. Plug it into a **rooted Android phone** for a fully
+Two little camera boards, two red laser lines and a $5 Arduino. Plug it into an **Android phone** (root optional) for a fully
 handheld scanner, or into a **Linux laptop**, wave it over an object, and a 3D point cloud builds up on the screen
 while you scan. Same program either way. No cloud service, no subscription.
 
@@ -54,7 +54,7 @@ It works the same way the expensive laser scanners do:
 - **A phone or a laptop** runs all of it, live, 50 frames per second, and shows the model growing while you scan.
 
 > **Heads-up:** you'll need a soldering iron and a Linux computer for the one-time setup (flashing the Arduino,
-> calibrating the cameras). After that you can scan from the laptop, or from a rooted phone with nothing else attached.
+> calibrating the cameras). After that you can scan from the laptop, or from a phone with nothing else attached.
 
 ## Phone or laptop?
 
@@ -63,7 +63,7 @@ in a browser). The rig, the calibration and the scans are the same; pick whichev
 
 | | 📱 **Phone mode** | 💻 **Laptop mode** |
 |---|---|---|
-| **You need** | Android phone (arm64, USB-C) **with root**, USB-C hub | Any Linux laptop/PC with USB |
+| **You need** | Android phone (arm64, USB-C, Android 10+), USB-C hub. **Root optional** | Any Linux laptop/PC with USB |
 | **Feels like** | A real handheld scanner: rig + phone, no cables to a desk | Rig on a cable, screen on the desk (or on a tablet over Wi-Fi) |
 | **Start it** | Tap **3D Scanner** in the app drawer | `native/laptop.sh`, then open http://localhost:8765 |
 | **Speed** | 50 fps live, ~2-7 ms per frame | 50 fps live, ~2 ms per frame |
@@ -157,7 +157,7 @@ Prices are what I paid (USD, late 2026) and will drift. Any listing with the sam
 | **Arduino Nano** (clone, CH340) | 1 | ~$6 | Camera sync + light switching | Clones often have the "old bootloader", see [build notes](docs/BUILD.md#3-flash-the-arduino). |
 | **Logic-level N-MOSFET** (2N7000, or AO3400 / IRLZ44N) + 100 Ω and 10 kΩ resistors | 3 | ~$5 | Switch the lasers and LEDs | The Nano pins can't power lasers directly (20 mA max). |
 | **USB-C hub / OTG adapter** with 3 USB-A ports **and USB-C power-in (PD)** | 1 | ~$20 | Plugs everything into the phone | Phone mode only (a laptop has the ports). Mine is a "USB-C Digital AV adapter" with a USB 2.0 hub inside. Both cameras at full speed through one USB 2.0 hub works. |
-| **The brain**: rooted Android phone *or* Linux laptop | 1 | (yours) | Runs the scanner | Phone: tested on a **Nothing Phone 2** (Android 15, Magisk), needs arm64 + root. Laptop: any Linux with USB 2.0+ (I use Linux Mint). |
+| **The brain**: Android phone *or* Linux laptop | 1 | (yours) | Runs the scanner | Phone: tested on a **Nothing Phone 2** (Android 15), arm64, works with or without root. Laptop: any Linux with USB 2.0+ (I use Linux Mint). |
 | **Frame** | 1 | filament | Holds it all | Mine is 3D printed: [`hardware/camera-holder.step`](hardware/camera-holder.step) (Fusion export) and a ready-to-print [`.stl`](hardware/camera-holder.stl). Cameras 135 mm apart, lasers in the middle. **A metal bar is stiffer**, see below. |
 | Wire, perfboard, heat-shrink, a USB cable to cut up for 5 V | | ~$5 | | |
 | **Tape** | lots | | Structural | See photo. |
@@ -184,8 +184,8 @@ The whole process, with pictures and wiring, is in **[docs/BUILD.md](docs/BUILD.
 4. **Focus and test** on a PC: `tools/realscan.py --focus`, then `--hwtest` (every laser and ring OK/FAIL per camera).
 5. **Calibrate** the cameras on a PC with `tools/stereocal.py` (it shows a checkerboard on any tablet or screen; you move
    the rig around it for a couple of minutes).
-6. **Laptop mode:** `native/laptop.sh` and open http://localhost:8765. **Phone mode:** root the phone (Magisk) and run
-   `native/phone/install.sh`; "3D Scanner" appears in the app drawer.
+6. **Laptop mode:** `native/laptop.sh` and open http://localhost:8765. **Phone mode:** run `native/phone/install.sh` (any phone; with
+   root it also installs the slightly more efficient rooted engine). "3D Scanner" appears in the app drawer.
 
 <details>
 <summary><b>Wiring at a glance</b></summary>
@@ -211,7 +211,8 @@ Arduino Nano                     camera A        camera B
 The scan page is the same on both:
 
 1. Stick dots on and around the object.
-2. **Phone:** open **3D Scanner**, tap **Scan** (first time: allow root when Magisk asks).
+2. **Phone:** open **3D Scanner**, tap **Scan**. First time: allow camera access and the USB devices (tick "always"), or
+   root when Magisk asks on a rooted phone.
    **Laptop:** run `native/laptop.sh`, open http://localhost:8765.
 3. Tap **Start scan** and sweep slowly, about 40 cm away. The **Distance** and **Sweep speed** bars tell you if you're
    too close, too far or too fast; keep them green. If **Tracking** says LOST, move back over dots it has seen.
@@ -242,7 +243,7 @@ common ones:
 | Lasers never light up | They only fire after Start; or the laser 5 V and the Nano don't share a ground |
 | Arduino resets / lights flicker when lasers turn on | Lasers powered through the Nano: give them their own 5 V |
 | Camera picture far too bright | An old build: update (camera settings now get re-sent after a replug) |
-| "Could not start" in the app | Root wasn't granted: Magisk → Superuser → 3D Scanner |
+| "Could not start" in the app | The message says why: usually a USB / camera permission (tap Allow), no calibration copied yet (re-run `install.sh`), or on a rooted phone Magisk → Superuser |
 | Phone battery drains while idle | The rig stays powered while plugged in: unplug it, or power the hub from a power bank |
 | Laptop: "No USB cameras found" / "No Nano" | Permissions: `sudo usermod -aG video,dialout $USER`, log out and in |
 
@@ -391,17 +392,16 @@ the car's fenders. Both get better with the stiffer frame.
 
 - **The printed frame flexes.** Bumping it moves one camera relative to the other by ~0.2°, which is ~4 mm of depth
   error at 40 cm. The software tracks part of this, but a stiff metal bar is the real fix and is next.
-- **Why root, and could it work without?** Right now the phone program uses the cameras and the Arduino the same way a
-  laptop does, straight through the Linux kernel, and Android only allows that with root. Without root, an app *can*
-  still reach USB devices through Android's own USB permission dialog, but it then has to do the camera's USB
-  streaming itself (a user-space UVC driver, like the "USB camera" apps use) instead of letting the kernel do it. That
-  costs some extra CPU and battery, and the app can't put the rig's USB devices to sleep the way the rooted version
-  does. Doable; not written yet. (Laptop mode never needs root.)
+- **With or without root.** The app works on any phone. Without root it asks Android for the cameras and the Arduino
+  (tick "always" and it never asks again), then the scanning engine streams the cameras itself (its own UVC driver over
+  isochronous USB) instead of the kernel doing it. Tested on the Nothing Phone 2 with the real rig. The cost: about
+  twice the CPU while the cameras run (~28% of one core vs ~14% at the ready screen), and the rig's USB devices can't be
+  put to sleep, so unplug the rig when you're done. With root the app uses the kernel's camera driver and USB sleep.
+  The **Mode** button on the app's start screen picks automatically, or forces either.
 - **Laptop mode with the C++ program is new.** It's the same code as the phone and it's tested on recordings, but live
   scanning from the laptop so far was done with the Python version (`tools/dottrack.py`). Windows/macOS: work in
   progress, see [above](#windows-and-mac-work-in-progress).
 - **Needs dots.** Fewer than ~4 dots in view of both cameras and tracking is lost.
-- **Phone mode needs root today.** A rootless version is possible (see below) but not built yet.
 - **Calibration needs a PC** (for now).
 - Next: metal frame, one power bank for everything, mesh/STL export on the phone.
 
