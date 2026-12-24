@@ -27,13 +27,14 @@
 //   l0 / l1 / l2   LED rings: off / flash with every exposure (default) / on continuously
 //   i0 / i1    interleave off / on: even trigger pulses = LED rings only (dots), odd = lasers only (laser line);
 //              with m2 the laser frames alternate A/B -> LED, A, LED, B, ... (trigger gating only)
+//   i2         LED, laser, laser: 2 of 3 frames are laser frames (LED, A, B, LED, A, B, ...; with m1 both lines in each)
 
 const uint8_t PIN_TRIG = 9, PIN_TRIG_B = 10, PIN_STROBE = 2, PIN_LA = 14, PIN_LB = 16, PIN_LED = 18;   // A0, A2, A4
 
 volatile uint32_t frames = 0;      // exposures seen on the strobe input
 volatile uint8_t laserMode = 1;
 volatile uint8_t ledMode = 1;     // 0 off, 1 per exposure, 2 always on
-volatile bool interleave = false;
+volatile uint8_t interleave = 0;  // 0 off, 1 LED/laser, 2 LED/laser/laser (more laser lines while tracking is steady)
 volatile bool strobeActiveLow = true;
 volatile uint8_t gateSrc = 1;      // 0 = strobe (D2), 1 = trigger timer
 volatile uint32_t trigs = 0;       // trigger periods (for the trigger-gated A/B parity)
@@ -80,8 +81,9 @@ void setForFrame(uint32_t n) {
 ISR(TIMER1_OVF_vect) {             // TOP reached: the trigger pins go high on the next tick
   if (gateSrc != 1 || testOn) return;
   if (interleave) {
-    if ((trigs & 1) == 0) { lasers(false, false); leds(true); }       // dot frame
-    else { setForFrame(trigs >> 1); leds(false); }                    // laser frame (A/B alternate under m2)
+    uint8_t per = interleave + 1; uint32_t cyc = trigs / per; uint8_t ph = trigs - cyc * per;
+    if (ph == 0) { lasers(false, false); leds(true); }                // dot frame
+    else { setForFrame(cyc * interleave + ph - 1); leds(false); }    // laser frame (A/B alternate under m2)
   } else { setForFrame(trigs); leds(true); }
 }
 
@@ -125,7 +127,8 @@ void status() {
   Serial.print(F(" us, lasers "));
   Serial.print(laserMode == 0 ? F("off") : laserMode == 1 ? F("both") : laserMode == 2 ? F("alternate") : laserMode == 3 ? F("A only") : F("B only"));
   Serial.print(F(", leds ")); Serial.print(ledMode == 0 ? F("off") : ledMode == 1 ? F("flash") : F("on"));
-  Serial.print(interleave ? F(", interleaved") : F(""));
+  Serial.print(interleave == 1 ? F(", interleaved") : interleave == 2 ? F(", interleaved 1:2") : F(""));
+  Serial.print(F(", patterns i2"));      // the scanner program looks for this before sending i2 (older firmware took i2 as "off")
   Serial.print(F(", gate ")); Serial.print(gateSrc ? F("trigger") : F("strobe"));
   Serial.print(F(", strobe active ")); Serial.print(strobeActiveLow ? F("LOW") : F("HIGH"));
   Serial.print(F(", trigs ")); Serial.print(tr);
@@ -145,7 +148,7 @@ void loop() {
     case 'w': if (v == 0 || (v >= 10 && v <= 20000)) { pulseUs = v; applyTimer(); } break;
     case 'm': if (v >= 0 && v <= 4) laserMode = v; break;
     case 'l': if (v >= 0 && v <= 2) { ledMode = v; leds(false); } break;
-    case 'i': interleave = (v == 1); lasers(false, false); leds(false); break;
+    case 'i': if (v >= 0 && v <= 2) interleave = v; lasers(false, false); leds(false); break;
     case 'p': strobeActiveLow = !strobeActiveLow; break;
     case 'x': if (v == 0 || v == 1) { gateSrc = v; lasers(false, false); leds(false); } break;
     case 't': testOn = true; lasers(true, true); digitalWrite(PIN_LED, ledMode != 0); break;

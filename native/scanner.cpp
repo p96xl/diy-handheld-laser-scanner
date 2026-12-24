@@ -118,8 +118,8 @@ class Scanner {
     if (!web.start(a.port, a.lan)) { fprintf(stderr, "port %d is in use\n", a.port); return 1; }
     printf(a.lan ? "open http://localhost:%d (or this device's address from an iPad / PC: anyone on this network can)\n" : "open http://localhost:%d (this device only; --lan for other devices)\n", a.port); helper = std::thread([this] { trk::pin(trk::cores().fast_not_top, -10); work_b(); }); trk::pin(trk::cores().fast, -10); pairs.tol = 500. / a.rate;   // camera A + tracking on the fast cores (not the slow power-saving ones), camera B too
     if (!a.replay.empty()) { src = a.replay; src_pace = a.pace; pairs.lossless = a.pace <= 0; pairs.cap = a.pace <= 0 ? 8 : 30; begin(); if (!play.start(a.replay, a.pace, a.n, [this](int c, rig::Shot s) { got(c, std::move(s)); }, [this] { pairs.close(); })) { fprintf(stderr, "no recording in %s\n", a.replay.c_str()); g_quit = true; } } else { usb_rest(); puts("cameras + Nano asleep until the scan page is opened"); }
-    double next = 0; while (!g_quit) { command(); rig::Shot s[2]; if (pairs.pop(s[0], s[1], 100)) frame(s); else if (playing() && state == SCAN && pairs.finished()) { end(); if (a.exit) break; }
-      if (mono_ms() > next) { next = mono_ms() + 500; health(); } }
+    double next = 0, next_l = 0; while (!g_quit) { command(); rig::Shot s[2]; if (pairs.pop(s[0], s[1], 100)) frame(s); else if (playing() && state == SCAN && pairs.finished()) { end(); if (a.exit) break; }
+      if (mono_ms() > next) { next = mono_ms() + 500; health(); } if (state == SCAN && mono_ms() > next_l) { next_l = mono_ms() + 250; laser_tick(); } }
     if (state == SCAN) end(); if (a.replay.empty()) rest(); wakelock(false); { std::lock_guard<std::mutex> l(hm); hjob = -2; } hcv.notify_all(); helper.join(); return 0; }
 
   // ---- replay of a saved scan (from Past scans): its recorded images go through everything exactly like the cameras' did
@@ -160,23 +160,42 @@ class Scanner {
     for (auto &c : cam) c.reset(); pairs.clear(); cam_err.clear(); auto v = rig::find_cams(); if (!a.free && !nano.ok()) nano.open_(); trig = nano.ok();
     if (trig) { nano.cmd("s"); nano.cmd("r" + std::to_string(state == SCAN ? a.rate : IDLE_HZ)); nano.cmd("w0"); nano.cmd("x1"); nano.cmd("m0"); nano.cmd(preview ? "l1" : "l0"); nano.cmd("i0"); }      // ready: rings only while the Cameras view is open
     if (v.size() > 2) cam_err = std::to_string(v.size()) + " USB cameras found, using the first two"; for (size_t i = 0; i < v.size() && i < 2; i++) { cam[i] = std::make_unique<rig::Cam>(); cam[i]->info = v[i]; int k = i; cam[i]->sink = [this, k](rig::Shot f) { got(k, std::move(f)); }; bool ok = cam[i]->start(trig ? 120 : 30, a.exp, trig); printf("camera %zu: %s on USB %s: %s%s%s\n", i, v[i].node.c_str(), v[i].port.c_str(), ok ? "running" : cam[i]->error.c_str(), cam[i]->notes.empty() ? "" : " | ", cam[i]->notes.c_str()); }      // triggered: must be the 120 fps mode, at 30 they take every 2nd pulse
-    printf("Nano: %s\n", trig ? nano.banner.substr(0, 40).c_str() : nano.error.c_str()); if (trig) nano.cmd("g"); still_since = mono_ms(); pairs.clear(); pairs.dropped = pairs.lonely = 0;
+    if (trig) nano_i2 = nano.cmd("?").find("patterns i2") != string::npos; printf("Nano: %s%s\n", trig ? nano.banner.substr(0, 40).c_str() : nano.error.c_str(), trig ? (nano_i2 ? " (LED/laser/laser pattern available)" : " (older firmware: LED/laser only)") : ""); if (trig) nano.cmd("g"); still_since = mono_ms(); pairs.clear(); pairs.dropped = pairs.lonely = 0;
     if (calibrating) { for (auto &c : cam) if (c) c->exposure(cal_exp); if (trig) nano.cmd("l0"); } }      // woke up mid-calibration: its settings again      // frames that piled up while starting aren't "skipped"
   string cam_err;
 
   void begin() {
     // scanning needs a calibration (a replay may run uncalibrated: no harm)
     if (state == SCAN || (!calibrated && !playing())) return; tr = std::make_unique<trk::Tracker>(); tr->cal = cal; tr->o.async = true; tr->o.interleave = playing() ? rig::slurp(src + "/meta.json").find("\"interleave\": false") == string::npos : trig; epoch = 0; look_f = -1; nrate = skipped = 0; t_img.clear(); t_trk.clear(); t_lat.clear(); Coverage::Job j; j.rebuild = true; cov.put(j);
-    wakelock(true); if (nano.ok()) { nano.cmd("r" + std::to_string(a.rate)); nano.cmd("l1"); nano.cmd("i1"); nano.cmd("m2"); nano.cmd("g"); lasers_on = true; } pairs.clear(); pairs.dropped = pairs.lonely = 0;
+    wakelock(true); if (nano.ok()) { nano.cmd("r" + std::to_string(a.rate)); nano.cmd("l1"); cur_i = 1; cur_m = lmode == "detail" ? 2 : 1; nano.cmd("i1"); nano.cmd("m" + std::to_string(cur_m)); nano.cmd("g"); lasers_on = true; } seenv.clear(); revisit = 0; mode_since = steady_since = -1; t_mode[0] = t_mode[1] = 0; last_tick = mono_ms(); speed_ok = cur_m == 2 ? 35 : 120; pairs.clear(); pairs.dropped = pairs.lonely = 0;
     { std::lock_guard<std::mutex> l(sm); s.ok = false; s.lost_for = s.matches = s.frame = s.n_ok = s.n_dotf = 0; s.dist = -1; s.epoch = 0; s.saved.clear(); s.dotbuf.clear(); s.T = {}; }
     time_t now = time(nullptr); char d[64]; strftime(d, sizeof d, "/scan_%Y%m%d_%H%M%S", localtime(&now)); dir = a.scans + d; rec_on = (!playing() || a.record) && rec.start(dir, tr->o.interleave, a.rate, a.exp); rec_fail = (!playing() || a.record) && !rec_on; t_start = mono_ms(); state = SCAN; printf("scan started%s\n", rec_on ? (" -> " + dir).c_str() : ""); }
+  // ---- fast / detail lasers. Fast: both lasers in every laser frame (2 lines per frame: big areas twice as fast).
+  // Detail: one laser at a time (no line mix-ups at the crossing) and a slower speed target (~1 mm between lines) for
+  // holes and edges. Auto: fast while painting new surface, detail when the lines land where many lines already were.
+  // Pattern: LED, laser, laser (2 of 3 frames are laser frames) while tracking is steady and the firmware has it.
+  string lmode = "auto"; int cur_m = -1, cur_i = -1; bool nano_i2 = false; std::atomic<int> speed_ok{120}; double revisit = 0, mode_since = -1, steady_since = -1, t_mode[2] = {0, 0}, last_tick = 0;
+  struct Seen { int last = -1; uint16_t n = 0; }; std::unordered_map<uint64_t, Seen, KeyHash> seenv;
+  void note_lines(bool dots, bool ok) {
+    double now = mono_ms(); if (dots) { if (ok) { if (steady_since < 0) steady_since = now; } else steady_since = -1; }      // only dot frames say whether tracking holds
+    for (int f : tr->placed) { auto it = tr->rec.find(f); if (it == tr->rec.end() || !it->second.L || it->second.L->empty()) continue; int hit = 0, tot = 0;
+      for (size_t i = 0; i < it->second.L->size(); i += 4) { V3 w = it->second.T * (*it->second.L)[i]; int64_t x = std::floor(w.x / 3), y = std::floor(w.y / 3), z = std::floor(w.z / 3); uint64_t k = (uint64_t)((x + (1 << 20)) & 0x1FFFFF) | (uint64_t)((y + (1 << 20)) & 0x1FFFFF) << 21 | (uint64_t)((z + (1 << 20)) & 0x1FFFFF) << 42;
+        Seen &c = seenv[k]; tot++; hit += c.n >= 6; if (c.last != f) { c.last = f; if (c.n < 65000) c.n++; } }
+      if (tot) revisit += .08 * ((double)hit / tot - revisit); } }
+  void laser_tick() {
+    double now = mono_ms(); if (cur_m == 1 || cur_m == 2) t_mode[cur_m - 1] += now - last_tick; last_tick = now; if (!nano.ok() || playing() || !lasers_on) return;
+    int m = cur_m; if (lmode == "fast") m = 1; else if (lmode == "detail") m = 2;
+    else if (mode_since < 0 || now - mode_since > 1500) m = cur_m == 2 ? (revisit < .35 ? 1 : 2) : (revisit > .6 ? 2 : 1);           // hysteresis + at least 1.5 s per mode
+    int i = nano_i2 && steady_since > 0 && now - steady_since > 2000 ? 2 : 1;                                                              // shaky tracking: back to a dot frame every other frame
+    if (m != cur_m) { nano.cmd("m" + std::to_string(m)); cur_m = m; mode_since = now; speed_ok = m == 2 ? 35 : 120; printf("lasers: %s (revisit %.0f%%)\n", m == 1 ? "fast, both" : "detail, one at a time", 100 * revisit); }
+    if (i != cur_i) { nano.cmd("i" + std::to_string(i)); cur_i = i; } }
   string dir; bool rec_fail = false;
 
   static double pct(vector<double> v, double p) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, size_t(p * v.size()))]; }
   void end() {
     state = FINISH; double wall = mono_ms() - t_start; if (nano.ok()) { nano.cmd("m0"); nano.cmd("i0"); nano.cmd(preview ? "l1" : "l0"); nano.cmd("r" + std::to_string(IDLE_HZ)); lasers_on = false; } rec_on = false; rec.stop(); tr->finish(); refresh(true); cov.drain(); size_t pts = 0; for (auto &r : tr->rec) if (r.second.L) pts += r.second.L->size();
-    char b[900]; snprintf(b, sizeof b, "frames %d in %.1f s, dot frames %d, tracked %d (%.1f%%), map dots %d, cloud %zu points\nimages %.2f ms typical (p95 %.2f), tracking %.2f (p95 %.2f), frame ready %.2f ms after arrival (p95 %.2f, worst %.1f); final cleanup %.0f ms\nskipped: %ld broken, %ld waiting too long, %ld without partner; recorded %ld images, %ld not written\n",
-      tr->nf, wall / 1e3, tr->n_dotf, tr->n_ok, 100. * tr->n_ok / std::max(1, tr->n_dotf), tr->n_conf(), pts, pct(t_img, .5), pct(t_img, .95), pct(t_trk, .5), pct(t_trk, .95), pct(t_lat, .5), pct(t_lat, .95), pct(t_lat, 1), tr->t_final, skipped, pairs.dropped.load(), pairs.lonely.load(), rec.n.load(), rec.lost.load()); fputs(b, stdout);
+    char b[1100]; snprintf(b, sizeof b, "frames %d in %.1f s, dot frames %d, tracked %d (%.1f%%), map dots %d, cloud %zu points\nimages %.2f ms typical (p95 %.2f), tracking %.2f (p95 %.2f), frame ready %.2f ms after arrival (p95 %.2f, worst %.1f); final cleanup %.0f ms\nskipped: %ld broken, %ld waiting too long, %ld without partner; recorded %ld images, %ld not written\nlasers: fast %.0f s, detail %.0f s; frames with both lines %ld\n",
+      tr->nf, wall / 1e3, tr->n_dotf, tr->n_ok, 100. * tr->n_ok / std::max(1, tr->n_dotf), tr->n_conf(), pts, pct(t_img, .5), pct(t_img, .95), pct(t_trk, .5), pct(t_trk, .95), pct(t_lat, .5), pct(t_lat, .95), pct(t_lat, 1), tr->t_final, skipped, pairs.dropped.load(), pairs.lonely.load(), rec.n.load(), rec.lost.load(), t_mode[0] / 1e3, t_mode[1] / 1e3, tr->n_dual); fputs(b, stdout);
     if (!playing() || a.record) { bool ok = save(b, pts); std::lock_guard<std::mutex> l(sm); s.saved = ok ? dir : "could not save the cloud"; } fflush(stdout); state = DONE; wakelock(false);
     if (playing() && a.replay.empty() && play.complete && !src_name.empty()) save_frames(a.scans + "/" + src_name + "/cloud_frames.bin");      // a full replay brings an older scan's mesher data up to date
     if (playing() && a.replay.empty()) { play.stop(); { std::lock_guard<std::mutex> l(sm); s.saved = "replay of " + src_name + " finished (not saved)"; src_name.clear(); } src.clear(); } }      // a replay from the page: the rig may wake again
@@ -202,7 +221,7 @@ class Scanner {
 #endif
     if (state != SCAN) { static double last = 0; if (t0 - last < 100) return; last = t0; if (both(0, f)) { std::lock_guard<std::mutex> l(sm); for (int c = 0; c < 2; c++) s.dots[c] = im[c].dots.size(); } return; }      // idle: just the dot count, 10x a second
     if (!both(0, f)) { skipped++; return; } if (im[0].dots.size() + im[1].dots.size() < 3) both(1, nullptr); double t1 = mono_ms(); trk::Frame fr; fr.mean = im[0].mean; for (int c = 0; c < 2; c++) { fr.dots[c] = im[c].dots; fr.peaks[c] = im[c].peaks; }
-    trk::Info in = tr->process(fr); int dist = -1; if (in.ok && !tr->placed.empty()) { auto &r = tr->rec[tr->placed.back()]; if (r.L && !r.L->empty()) { vector<double> z; for (auto &x : *r.L) z.push_back(trk::norm(x)); std::nth_element(z.begin(), z.begin() + z.size() / 2, z.end()); dist = z[z.size() / 2]; } } refresh(false); double t2 = mono_ms(); t_img.push_back(t1 - t0); t_trk.push_back(t2 - t1); if (!playing() || src_pace == 50) t_lat.push_back(t2 - std::max(f[0].ts, f[1].ts)); nrate++;
+    trk::Info in = tr->process(fr); int dist = -1; if (in.ok && !tr->placed.empty()) { auto &r = tr->rec[tr->placed.back()]; if (r.L && !r.L->empty()) { vector<double> z; for (auto &x : *r.L) z.push_back(trk::norm(x)); std::nth_element(z.begin(), z.begin() + z.size() / 2, z.end()); dist = z[z.size() / 2]; } } note_lines(in.dots, in.ok); refresh(false); double t2 = mono_ms(); t_img.push_back(t1 - t0); t_trk.push_back(t2 - t1); if (!playing() || src_pace == 50) t_lat.push_back(t2 - std::max(f[0].ts, f[1].ts)); nrate++;
     std::lock_guard<std::mutex> l(sm); if (t2 - trate > 1000) { s.fps = nrate * 1e3 / (t2 - trate); trate = t2; nrate = 0; } s.frame = tr->nf; s.n_ok = tr->n_ok; s.n_dotf = tr->n_dotf; if (!in.dots) return; for (int c = 0; c < 2; c++) s.dots[c] = im[c].dots.size(); s.ok = in.ok; s.matches = in.match; s.lost_for = in.ok ? 0 : s.lost_for + 1; if (!in.ok) return; if (dist > 0) s.dist = s.dist < 0 ? dist : (int)std::lrint(s.dist + .15 * (dist - s.dist));      // smoothed: the two lasers alternate and hit at different depths
     s.T = tr->T; V3 lk = tr->T * V3{0, 0, 400}; if (look_f >= 0 && tr->nf - look_f < a.rate) { double df = tr->nf - look_f, v = trk::norm(lk - look) * a.rate / df; s.speed += std::min(1., df / (.2 * a.rate)) * (v - s.speed); } look = lk; look_f = tr->nf;
     if (tr->n_ok == 1) { V3 m; int n = 0; for (size_t i = 0; i < tr->pos.size(); i++) if (tr->alive[i]) { m = m + tr->pos[i]; n++; } if (n) s.c = disp(m * (1. / n)); }
@@ -237,6 +256,7 @@ class Scanner {
 #endif
     else if (w == "cal_reload") cal_reload();
     else if (w == "preview") { preview = c.second == "1"; if (nano.ok()) nano.cmd(preview ? "l1" : "l0"); }      // Cameras view open: light the dots
+    else if (w == "laser_mode" && (c.second == "auto" || c.second == "fast" || c.second == "detail")) { lmode = c.second; mode_since = -1; printf("laser mode: %s\n", lmode.c_str()); }
     else if (w == "lasers" && nano.ok()) { lasers_on = !lasers_on; nano.cmd(lasers_on ? "m1" : "m0"); } }
 
   // ---- calibration in the app: board on any screen or paper, both cameras; the result replaces calib.txt (old one kept as .bak)
@@ -327,9 +347,9 @@ class Scanner {
 
   string status() {
     size_t vox = cov.size(), good = cov.good(); int ep = cov.epoch(); std::lock_guard<std::mutex> l(sm); static const char *N[] = {"ready", "scanning", "finishing", "done"}; char b[1600]; const trk::M3 &R = s.T.R; V3 t = disp(s.T.t);
-    int n = snprintf(b, sizeof b, "{\"state\":\"%s\",\"ready\":%s,\"frame\":%d,\"frames\":%ld,\"tracking\":%s,\"lost_for\":%d,\"matches\":%d,\"fps_in\":%d,\"fps_done\":%.1f,\"dropped\":%ld,\"voxels\":%zu,\"voxel_mm\":%g,\"ok_frac\":%.3f,\"dist_mm\":%s,\"dist_target\":400,\"speed_mm_s\":%.0f,\"speed_ok\":120,\"done_pct\":%.1f,\"epoch\":%d,\"battery\":%d,\"temp_c\":%.1f,"
+    int n = snprintf(b, sizeof b, "{\"state\":\"%s\",\"ready\":%s,\"frame\":%d,\"frames\":%ld,\"tracking\":%s,\"lost_for\":%d,\"matches\":%d,\"fps_in\":%d,\"fps_done\":%.1f,\"dropped\":%ld,\"voxels\":%zu,\"voxel_mm\":%g,\"ok_frac\":%.3f,\"dist_mm\":%s,\"dist_target\":400,\"speed_mm_s\":%.0f,\"speed_ok\":%d,\"laser_mode\":\"%s\",\"laser_auto\":%s,\"pattern\":%d,\"done_pct\":%.1f,\"epoch\":%d,\"battery\":%d,\"temp_c\":%.1f,"
       "\"bounds\":[[%.0f,%.0f,%.0f],[%.0f,%.0f,%.0f]],\"pose\":[[%.6f,%.6f,%.6f,%.3f],[%.6f,%.6f,%.6f,%.3f],[%.6f,%.6f,%.6f,%.3f],[0,0,0,1]],", N[state], s.ready ? "true" : "false", s.frame, !playing() ? (long)s.frame : std::max<long>(s.frame, play.total), s.ok ? "true" : "false", s.lost_for, s.matches, a.rate, s.fps, pairs.dropped.load(), vox, cov.v, (double)s.n_ok / std::max(1, s.n_dotf),
-      s.dist > 0 ? std::to_string(s.dist).c_str() : "null", s.speed, 100. * good / std::max<size_t>(1, vox), ep, s.batt, s.temp, s.c.x - 200, s.c.y - 200, s.c.z - 200, s.c.x + 200, s.c.y + 200, s.c.z + 200, R[0][0], R[0][1], R[0][2], t.x, R[2][0], R[2][1], R[2][2], t.y, -R[1][0], -R[1][1], -R[1][2], t.z);
+      s.dist > 0 ? std::to_string(s.dist).c_str() : "null", s.speed, speed_ok.load(), cur_m == 2 ? "detail" : "fast", lmode == "auto" ? "true" : "false", cur_i < 0 ? 1 : cur_i, 100. * good / std::max<size_t>(1, vox), ep, s.batt, s.temp, s.c.x - 200, s.c.y - 200, s.c.z - 200, s.c.x + 200, s.c.y + 200, s.c.z + 200, R[0][0], R[0][1], R[0][2], t.x, R[2][0], R[2][1], R[2][2], t.y, -R[1][0], -R[1][1], -R[1][2], t.z);
     string o(b, std::min<size_t>(n, sizeof b - 1)); { std::lock_guard<std::mutex> l(ex.m); o += "\"replay\":\"" + esc(src_name) + "\",\"export\":{\"state\":\"" + ex.state + "\",\"name\":\"" + esc(ex.name) + "\",\"pct\":" + std::to_string((int)(100 * ex.pct)) + ",\"file\":\"" + esc(ex.file) + "\",\"error\":\"" + esc(ex.error) + "\"},"; } o += "\"cams\":["; for (int c = 0; c < 2; c++) { int p = swap ? 1 - c : c; snprintf(b, sizeof b, "%s{\"fps\":%.0f,\"dots\":%d,\"exp\":%d}", c ? "," : "", camfps[p].load(), s.dots[c], expo.load()); o += b; } o += "],\"messages\":["; bool first = true; for (auto &m : s.msg) { o += string(first ? "" : ",") + "{\"text\":\"" + esc(m.first) + "\",\"bad\":" + (m.second ? "true}" : "false}"); first = false; } return o + "]}"; }
  public: std::atomic<double> camfps[2] = {0, 0}; };
 

@@ -109,7 +109,7 @@ public class Main extends Activity {
     void showMode() { modeBtn.setText(eng.mode.equals("auto") ? "Mode: automatic (root if available)" : eng.mode.equals("noroot") ? "Mode: without root" : "Mode: with root"); }
 
     // ------------------------------------------------------------------ live scan
-    View scan; CloudView scanCloud; TextView hud, stateTv, lost, msgs; Gauge gDist, gSpeed; Button goBtn, followBtn; View camsView; ImageView[] camImg = new ImageView[2]; TextView[] camLbl = new TextView[2];
+    View scan; CloudView scanCloud; TextView hud, stateTv, lost, msgs; Gauge gDist, gSpeed; Button goBtn, followBtn, laserBtn; View camsView; ImageView[] camImg = new ImageView[2]; TextView[] camLbl = new TextView[2];
     boolean camsOpen, follow, busyCmd, polling, picsPolling; int nVox, nLev, epoch = -1; boolean viewSet; float sc = 60; JSONObject st;
     void buildScan() {
         FrameLayout f = new FrameLayout(this); scanCloud = new CloudView(this); f.addView(scanCloud, new FrameLayout.LayoutParams(-1, -1));
@@ -127,7 +127,8 @@ public class Main extends Activity {
         msgs = text(13, TEXT); msgs.setBackground(round(PANEL, 0, 10)); msgs.setPadding(dp(10), dp(6), dp(10), dp(6)); msgs.setVisibility(View.GONE); LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(-1, -2); mp.bottomMargin = dp(8); bottom.addView(msgs, mp);
         gDist = new Gauge("Distance", new float[]{.2f, .15f, .3f, .15f, .2f}, new int[]{RED, YEL, GRN, YEL, RED}); gSpeed = new Gauge("Sweep speed", new float[]{.4f, .4f, .2f}, new int[]{GRN, YEL, RED});
         for (Gauge g : new Gauge[]{gDist, gSpeed}) { LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-1, dp(52)); gp.bottomMargin = dp(6); bottom.addView(g, gp); }
-        LinearLayout r1 = row(); r1.setGravity(Gravity.END); followBtn = btn("Follow scanner", v -> { follow = !follow; followBtn.setTextColor(follow ? GRN : TEXT); }); r1.addView(followBtn, gap()); r1.addView(btn("Reset view", v -> { viewSet = false; follow = false; followBtn.setTextColor(TEXT); }));
+        LinearLayout r1 = row(); r1.setGravity(Gravity.END); followBtn = btn("Follow scanner", v -> { follow = !follow; followBtn.setTextColor(follow ? GRN : TEXT); }); laserBtn = btn("Lasers: auto", v -> { String cur = st == null || st.optBoolean("laser_auto", true) ? "auto" : st.optString("laser_mode"); String nx = cur.equals("auto") ? "fast" : cur.equals("fast") ? "detail" : "auto"; laserBtn.setText("Lasers: " + nx); io.post(() -> eng.cmd("laser_mode", nx)); });
+        r1.addView(laserBtn, gap()); r1.addView(followBtn, gap()); r1.addView(btn("Reset view", v -> { viewSet = false; follow = false; followBtn.setTextColor(TEXT); }));
         LinearLayout r2 = row(); goBtn = btn("Start scan", v -> startStop()); r2.addView(goBtn, gap()); r2.addView(btn("Cameras", v -> { if (camsOpen) closeCams(); else openCams(); }), gap()); r2.addView(btn("Past scans", v -> { libBack = Screen.SCAN; show(Screen.LIBRARY); }));
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2); rp.bottomMargin = dp(8); bottom.addView(r1, rp); bottom.addView(r2);
         f.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -167,8 +168,10 @@ public class Main extends Activity {
     void scanUi(JSONObject s) {
         st = s; String state = s.optString("state"); boolean run = state.equals("scanning"), replay = !s.optString("replay").isEmpty();
         stateTv.setText(replay ? "replay" : state); double okf = s.optDouble("ok_frac", 0);
-        hud.setText(String.format(Locale.US, "Frame      %d / %d\nTracking   %s · %.1f%%\nDots       %d\nProcessing %.1f / %d fps%s\nSurface    %dk voxels @ %s mm\nDone       %.1f%%",
-            s.optInt("frame"), s.optInt("frames"), s.optBoolean("tracking") ? "OK" : "LOST", okf * 100, s.optInt("matches"), s.optDouble("fps_done"), s.optInt("fps_in"), s.optInt("dropped") > 0 ? " · " + s.optInt("dropped") + " skipped" : "", nVox / 1000, s.optString("voxel_mm"), s.optDouble("done_pct")));
+        hud.setText(String.format(Locale.US, "Frame      %d / %d\nTracking   %s · %.1f%%\nDots       %d\nProcessing %.1f / %d fps%s\nSurface    %dk voxels @ %s mm\nDone       %.1f%%\nLasers     %s",
+            s.optInt("frame"), s.optInt("frames"), s.optBoolean("tracking") ? "OK" : "LOST", okf * 100, s.optInt("matches"), s.optDouble("fps_done"), s.optInt("fps_in"), s.optInt("dropped") > 0 ? " · " + s.optInt("dropped") + " skipped" : "", nVox / 1000, s.optString("voxel_mm"), s.optDouble("done_pct"),
+            (s.optString("laser_mode").equals("detail") ? "detail, slow down" : "fast, both") + (s.optBoolean("laser_auto", true) ? " (auto)" : "") + (s.optInt("pattern", 1) == 2 ? " · 2 of 3 frames" : "")));
+        if (laserBtn != null) laserBtn.setText("Lasers: " + (s.optBoolean("laser_auto", true) ? "auto" : s.optString("laser_mode")));
         boolean isLost = run && !s.optBoolean("tracking") && s.optInt("lost_for") > 3; lost.setVisibility(isLost ? View.VISIBLE : View.GONE);
         if (isLost != wasLost) { buzz(isLost ? new long[]{0, 120, 80, 120} : new long[]{0, 30}); wasLost = isLost; }        // lost: double buzz; found again: a tick (no need to watch the screen)
         StringBuilder m = new StringBuilder(); JSONArray ms = s.optJSONArray("messages"); for (int i = 0; ms != null && i < ms.length(); i++) m.append(i > 0 ? "\n" : "").append(ms.optJSONObject(i).optString("text")); msgs.setText(m); msgs.setVisibility(m.length() > 0 ? View.VISIBLE : View.GONE);

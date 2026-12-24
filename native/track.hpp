@@ -385,7 +385,11 @@ struct Tracker {
       out.push_back(L[i]); }
     return out; }
   long n_graze = 0;
-  vector<V3> on_plane(const vector<V3> &L) const { size_t bk = 0; int bn = -1; for (size_t k = 0; k < planes.size(); k++) { int c = 0; for (auto &p : L) c += std::fabs(dot(planes[k].n, p) - planes[k].c) < o.PLANE_TOL; if (c > bn) { bn = c; bk = k; } } vector<V3> r; for (auto &p : L) if (std::fabs(dot(planes[bk].n, p) - planes[bk].c) < o.PLANE_TOL) r.push_back(p); return r; }
+  // Fast mode lights both lasers in one frame: then the frame holds two lines, and each point is kept if it lies on
+  // EITHER laser plane (a point paired with the wrong line between the cameras lies on neither and goes).
+  mutable long n_dual = 0;
+  vector<V3> on_plane(const vector<V3> &L) const { size_t bk = 0; int bn = -1, cn[2] = {0, 0}; for (size_t k = 0; k < planes.size(); k++) { int c = 0; for (auto &p : L) c += std::fabs(dot(planes[k].n, p) - planes[k].c) < o.PLANE_TOL; if (k < 2) cn[k] = c; if (c > bn) { bn = c; bk = k; } }
+    if (planes.size() == 2 && cn[1 - bk] >= std::max(20, bn / 4)) { n_dual++; vector<V3> r; for (auto &p : L) if (std::fabs(dot(planes[0].n, p) - planes[0].c) < o.PLANE_TOL || std::fabs(dot(planes[1].n, p) - planes[1].c) < o.PLANE_TOL) r.push_back(p); return r; } vector<V3> r; for (auto &p : L) if (std::fabs(dot(planes[bk].n, p) - planes[bk].c) < o.PLANE_TOL) r.push_back(p); return r; }
   Plane ransac(const vector<V3> &P, int &cnt) {
     // votes on a thinned sample (every k-th point, ~4000), final fit on all points
     size_t st = std::max<size_t>(1, P.size() / 4000); Plane b{{0, 0, 1}, 0}; int bn = 0; for (int it = 0; it < 500; it++) { V3 a = P[rng() % P.size()], q = P[rng() % P.size()], r = P[rng() % P.size()], m = cross(q - a, r - a); double l = norm(m); if (l < 1e-6) continue; m = m * (1 / l); double c = dot(m, a); int k = 0; for (size_t i = 0; i < P.size(); i += st) k += std::fabs(dot(m, P[i]) - c) < .5; if (k > bn) { bn = k; b = {m, c}; } }

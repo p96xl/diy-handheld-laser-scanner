@@ -168,6 +168,23 @@ were picked: global-shutter mono cameras, 3.6 mm lenses, ~140 mm baseline toed i
 MJPEG at q90 being as good as raw, red LED rings and 6 mm dots. Its documentation and the full development log are in
 [DEV-NOTES.md](DEV-NOTES.md).
 
+## Fast and detail lasers
+
+Detail along a sweep is set by how far apart the laser lines land (2.7 mm median in a normal hand-held pass), so the
+scanner switches between two ways of using the lasers:
+
+- **Fast:** both lasers in every laser frame: two lines per frame, big areas covered twice as fast. Each point is
+  kept if it lies on either laser plane; one paired with the wrong line between the cameras (near the crossing) lies
+  on neither and goes.
+- **Detail:** one laser per frame (no mix-ups) and the speed gauge asks for ~35 mm/s, so lines land ~1 mm apart:
+  holes, edges, small features.
+- **Auto (default):** fast while painting new surface, detail once the lines keep landing where many lines already
+  were (you went back to an area to get it right). At least 1.5 s per mode, with hysteresis. The Lasers button on
+  the scan screen picks Auto / Fast / Detail.
+- **LED, laser, laser:** with firmware that has `i2`, 2 of every 3 frames are laser frames while tracking is steady
+  (33% more lines); after any wobble it drops back to LED, laser until tracking has held for 2 s. The engine asks the
+  Nano (`?` must answer "patterns i2") before using it; older firmware keeps working with LED, laser.
+
 ## Cleaning and meshing
 
 - **Streak filter (live):** where a laser line runs almost along camera A's line of sight (a surface seen edge-on), its
