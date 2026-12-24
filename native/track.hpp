@@ -135,7 +135,7 @@ struct Opt {                                     // names and values as in dottr
   int PLANE_FIT_PTS = 40000, OPT_EVERY = 150, OPT_KF = 5, OPT_NFEV = 15;
   int FINAL_THREADS = 4;                         // the final cleanup (nothing else running then) on this many cores; cleanups while scanning use one
   double DOT_TRIM = 0;                            // (no gain on real scans so far: dots are already ~0.3 px) final cleanup: drop dot sightings > this x the median error between the two rounds (0 = off)
-  int REFINE_ROUNDS = 3; double REFINE_NOISE = .35, REFINE_ROT_DEG = .3, REFINE_SHIFT_MM = .6;   // after the scan: nudge each laser line onto the surface the others agree on (0 rounds = off); prior widths
+  int REFINE_ROUNDS = 2; double REFINE_NOISE = .35, REFINE_ROT_DEG = .3, REFINE_SHIFT_MM = .6;   // after the scan: nudge each laser line onto the surface the others agree on (0 rounds = off); prior widths
   int SUPPORT_FRAMES = 3; double SUPPORT_MM = 2;   // final cloud: a point needs this many different frames hitting its cell (1 = keep all)
   double GRAZE_DEG = 25;                         // laser points on surfaces seen nearly edge-on (line within this of the view ray) are dropped: the hairy streaks. 0 = keep
   double FINAL_RTOL = 1e-5;                      // final cleanup stops when a step gains less than this share of the cost: on the 2026-12-21 bracket scan
@@ -512,17 +512,21 @@ struct Tracker {
           a.s = a.s + w; a.C[0] += w.x * w.x; a.C[1] += w.x * w.y; a.C[2] += w.x * w.z; a.C[3] += w.y * w.y; a.C[4] += w.y * w.z; a.C[5] += w.z * w.z; a.n++;
           if (a.bl.empty() || a.bl.back().b != b) a.bl.push_back({b, w, 1}); else { a.bl.back().s = a.bl.back().s + w; a.bl.back().n++; } } }
       std::unordered_map<uint64_t, V3, KeyHash> nrm; nrm.reserve(cell.size());                         // surface direction per cell (from all frames: the direction barely depends on the pose error)
-      for (auto &kv : cell) { int64_t x = (int64_t)(kv.first & 0x1FFFFF) - O, y = (int64_t)((kv.first >> 21) & 0x1FFFFF) - O, z = (int64_t)((kv.first >> 42) & 0x1FFFFF) - O; Acc t;
+      vector<const std::pair<const uint64_t, Acc> *> cl; cl.reserve(cell.size()); for (auto &kv : cell) cl.push_back(&kv); vector<V3> nv(cl.size()); vector<char> nok(cl.size(), 0);
+      par_for((int)cl.size(), std::max(1, (int)std::min<size_t>(8, cores().all.empty() ? std::thread::hardware_concurrency() : cores().all.size())), 2048, [&](int ci, int) { const auto &kv = *cl[ci]; int64_t x = (int64_t)(kv.first & 0x1FFFFF) - O, y = (int64_t)((kv.first >> 21) & 0x1FFFFF) - O, z = (int64_t)((kv.first >> 42) & 0x1FFFFF) - O; Acc t;
         for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int c = -1; c <= 1; c++) { auto it = cell.find(key(x + a, y + b, z + c)); if (it == cell.end()) continue; t.s = t.s + it->second.s; for (int k = 0; k < 6; k++) t.C[k] += it->second.C[k]; t.n += it->second.n; }
-        if (t.n < 8) continue; V3 m = t.s * (1.0 / t.n); double A[3][3] = {{t.C[0] / t.n - m.x * m.x, t.C[1] / t.n - m.x * m.y, t.C[2] / t.n - m.x * m.z}, {0, t.C[3] / t.n - m.y * m.y, t.C[4] / t.n - m.y * m.z}, {0, 0, t.C[5] / t.n - m.z * m.z}}; A[1][0] = A[0][1]; A[2][0] = A[0][2]; A[2][1] = A[1][2];
+        if (t.n < 8) return; V3 m = t.s * (1.0 / t.n); double A[3][3] = {{t.C[0] / t.n - m.x * m.x, t.C[1] / t.n - m.x * m.y, t.C[2] / t.n - m.x * m.z}, {0, t.C[3] / t.n - m.y * m.y, t.C[4] / t.n - m.y * m.z}, {0, 0, t.C[5] / t.n - m.z * m.z}}; A[1][0] = A[0][1]; A[2][0] = A[0][2]; A[2][1] = A[1][2];
         double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
         for (int sw = 0; sw < 10; sw++) for (int p = 0; p < 2; p++) for (int q = p + 1; q < 3; q++) { if (std::fabs(A[p][q]) < 1e-12) continue; double th = (A[q][q] - A[p][p]) / (2 * A[p][q]), tt = (th >= 0 ? 1 : -1) / (std::fabs(th) + std::sqrt(th * th + 1)), cs = 1 / std::sqrt(tt * tt + 1), sn = tt * cs;
           for (int k = 0; k < 3; k++) { double a = A[k][p], b = A[k][q]; A[k][p] = cs * a - sn * b; A[k][q] = sn * a + cs * b; } for (int k = 0; k < 3; k++) { double a = A[p][k], b = A[q][k]; A[p][k] = cs * a - sn * b; A[q][k] = sn * a + cs * b; } for (int k = 0; k < 3; k++) { double a = V[k][p], b = V[k][q]; V[k][p] = cs * a - sn * b; V[k][q] = sn * a + cs * b; } }
         int e = 0; for (int k = 1; k < 3; k++) if (A[k][k] < A[e][e]) e = k; double mid = 1e18; for (int k = 0; k < 3; k++) if (k != e) mid = std::min(mid, A[k][k]);
-        if (A[e][e] > .5 * mid) continue;                                                               // no clear surface direction here (a corner, a rod end)
-        nrm[kv.first] = {V[0][e], V[1][e], V[2][e]}; }
-      double tA = now_ms(); const double sg = o.REFINE_NOISE, sw_ = o.REFINE_ROT_DEG * M_PI / 180, st = o.REFINE_SHIFT_MM, gate = 4 * sg; double tot_s = 0, tot_r = 0; int moved = 0; long used_all = 0;
-      for (size_t f = 0; f < fr.size(); f++) { Rec &R = fr[f]->second; const int fb = fr[f]->first / BLK; V3 m; vector<V3> W; W.reserve(R.L->size()); for (auto &p : *R.L) { V3 w = R.T * p; W.push_back(w); m = m + w; } m = m * (1.0 / W.size());
+        if (A[e][e] > .5 * mid) return;                                                               // no clear surface direction here (a corner, a rod end)
+        nv[ci] = {V[0][e], V[1][e], V[2][e]}; nok[ci] = 1; });
+      for (size_t ci = 0; ci < cl.size(); ci++) if (nok[ci]) nrm[cl[ci]->first] = nv[ci];
+      double tA = now_ms(); const double sg = o.REFINE_NOISE, sw_ = o.REFINE_ROT_DEG * M_PI / 180, st = o.REFINE_SHIFT_MM, gate = 4 * sg; double tot_s = 0, tot_r = 0; int moved = 0; long used_all = 0; std::mutex sm_;
+      const int nth = std::max(1, (int)std::min<size_t>(8, cores().all.empty() ? std::thread::hardware_concurrency() : cores().all.size()));
+      par_for((int)fr.size(), nth, 16, [&](int fi, int) { size_t f = fi; Rec &R = fr[f]->second; const int fb = fr[f]->first / BLK; V3 m; vector<V3> W; const size_t stp = std::max<size_t>(1, R.L->size() / 150);   // ~150 points pin a rigid nudge (6 numbers) down plenty
+        W.reserve(R.L->size() / stp + 1); for (size_t i = 0; i < R.L->size(); i += stp) { V3 w = R.T * (*R.L)[i]; W.push_back(w); m = m + w; } m = m * (1.0 / W.size()); long used0 = 0;
         // per point: the surface as described by OTHER passes only (frames more than ~2 s away), in its 3x3x3 neighbourhood
         vector<V3> C(W.size()), N(W.size()); vector<char> ok(W.size(), 0);
         for (size_t i = 0; i < W.size(); i++) { uint64_t k0 = ck(W[i]); auto nn = nrm.find(k0); if (nn == nrm.end()) continue; int64_t x = (int64_t)(k0 & 0x1FFFFF) - O, y = (int64_t)((k0 >> 21) & 0x1FFFFF) - O, z = (int64_t)((k0 >> 42) & 0x1FFFFF) - O; V3 s; int n = 0;
@@ -533,12 +537,12 @@ struct Tracker {
           for (size_t i = 0; i < W.size(); i++) { if (!ok[i]) continue; const V3 &w = W[i]; double r = dot(N[i], w - C[i]); if (std::fabs(r) > gate) continue;
             V3 a = cross(w - m, N[i]); double J[6] = {a.x, a.y, a.z, N[i].x, N[i].y, N[i].z}, wt = (std::fabs(r) < sg ? 1 : sg / std::fabs(r)) / (sg * sg);
             for (int p = 0; p < 6; p++) { g[p] += wt * J[p] * r; for (int q = 0; q < 6; q++) H[6 * p + q] += wt * J[p] * J[q]; } used++; }
-          if (used < 30) break; if (it == 0) used_all += used;
+          if (used < 30) break; if (it == 0) used0 = used;
           T4 d = R.T * inv(T0[f]); V3 dw = logm(d.R), dt = (R.T * (inv(T0[f]) * m)) - m;                    // offset from the tracked pose: rotation, and how far m moved
           for (int p = 0; p < 3; p++) { H[7 * p] += 1 / (sw_ * sw_); g[p] += dw[p] / (sw_ * sw_); H[7 * (p + 3)] += 1 / (st * st); g[p + 3] += dt[p] / (st * st); }
           double I[36]; if (!inv6(H, I)) break; double x[6]; for (int p = 0; p < 6; p++) { x[p] = 0; for (int q = 0; q < 6; q++) x[p] -= I[6 * p + q] * g[q]; }
           M3 Rw = expm({x[0], x[1], x[2]}); V3 sh{x[3], x[4], x[5]}; R.T = T4{Rw * R.T.R, Rw * (R.T.t - m) + m + sh}; for (auto &w : W) w = Rw * (w - m) + m + sh; }
-        T4 d = R.T * inv(T0[f]); tot_r += angle(d.R); tot_s += norm((R.T * (inv(T0[f]) * m)) - m); moved++; }
+        T4 d = R.T * inv(T0[f]); double ar = angle(d.R), as = norm((R.T * (inv(T0[f]) * m)) - m); std::lock_guard<std::mutex> l(sm_); tot_r += ar; tot_s += as; moved++; used_all += used0; });
       printf("  round %d: reference %.0f ms (%zu cells with a direction), solve %.0f ms, %ld points used\n", round, tA - tR, nrm.size(), now_ms() - tA, used_all);
       refine_shift = moved ? tot_s / moved : 0; refine_rot = moved ? tot_r / moved * 180 / M_PI : 0; refine_frames = moved; }
     printf("line refinement: %d lines, mean nudge %.3f mm / %.3f deg\n", refine_frames, refine_shift, refine_rot);
@@ -549,6 +553,9 @@ struct Tracker {
     std::unordered_map<uint64_t, C, KeyHash> cell; cell.reserve(1 << 20); auto key = [&](V3 w) { int64_t x = std::floor(w.x / v), y = std::floor(w.y / v), z = std::floor(w.z / v); return (uint64_t)((x + B) & 0x1FFFFF) | (uint64_t)((y + B) & 0x1FFFFF) << 21 | (uint64_t)((z + B) & 0x1FFFFF) << 42; };
     for (auto &r : rec) if (r.second.L) for (auto &p : *r.second.L) { C &c = cell[key(r.second.T * p)]; if (c.last != r.first) { c.last = r.first; c.n++; } }
     for (auto &r : rec) if (r.second.L) { vector<V3> keep; keep.reserve(r.second.L->size()); for (auto &p : *r.second.L) { if (cell[key(r.second.T * p)].n >= o.SUPPORT_FRAMES) keep.push_back(p); else n_unsupported++; } if (keep.size() != r.second.L->size()) r.second.L = pts(std::move(keep)); } }
-  void finish(bool cleanup = true) { if (job) { job->th.join(); apply(*job); t_ba.push_back(job->ms); job.reset(); } double t = now_ms(); if (o.ba && cleanup) { optimize(true); if (o.DROP_MM > 0) drop_unsure(); refine_laser(); drop_unsupported(); } t_final = now_ms() - t; }
+  void finish(bool cleanup = true) { double t = now_ms(); if (job) { job->th.join(); apply(*job); t_ba.push_back(job->ms); job.reset(); } double t1 = now_ms();
+    if (o.ba && cleanup) { optimize(true); double t2 = now_ms(); if (o.DROP_MM > 0) drop_unsure(); double t3 = now_ms(); refine_laser(); double t4 = now_ms(); drop_unsupported(); double t5 = now_ms();
+      printf("cleanup: wait for background solve %.0f ms, final solve %.0f, unsure %.0f, line refinement %.0f, support %.0f\n", t1 - t, t2 - t1, t3 - t2, t4 - t3, t5 - t4); }
+    t_final = now_ms() - t; }
 };
 }  // namespace trk

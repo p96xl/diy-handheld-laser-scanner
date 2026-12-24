@@ -194,7 +194,7 @@ scanner switches between two ways of using the lasers:
   degree, held near its tracked pose) so it lies on the surface described by the *other* passes: lines from within
   ~2 s of it are left out of that reference, since they share its pose error. Rigid per line, so a line's own shape
   (a fender flare, a hinge) moves as one piece and is never flattened. It removes part of the doubled layers and
-  ridges: on the bracket scan the steel plate went from 0.61 to 0.56 mm rms. About 3 s on the phone. There is no
+  ridges: on the bracket scan the steel plate went from 0.61 to 0.56 mm rms. About 3 s on the phone (spread over the cores, ~150 points per line, 2 rounds). There is no
   point snapping onto detected shapes: it flattens real details (flares, hinges) that stand less proud than the noise.
 - **Frames must agree (after the scan):** sweeps overlap, so real surface gets hit by many frames. After the final
   cleanup, a point is kept only if at least 3 different frames hit its 2 mm cell. That removes the ghost lines from a
