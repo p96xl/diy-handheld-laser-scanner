@@ -9,3 +9,6 @@ tools/camprobe_out/
 hardware/*.stp
 *.keystore
 *.pem
+native/h/
+native/o/
+.zig-cache/
