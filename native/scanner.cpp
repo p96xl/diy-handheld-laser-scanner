@@ -161,13 +161,14 @@ class Scanner {
     if (trig) { nano.cmd("s"); nano.cmd("r" + std::to_string(state == SCAN ? a.rate : IDLE_HZ)); nano.cmd("w0"); nano.cmd("x1"); nano.cmd("m0"); nano.cmd(preview ? "l1" : "l0"); nano.cmd("i0"); }      // ready: rings only while the Cameras view is open
     if (v.size() > 2) cam_err = std::to_string(v.size()) + " USB cameras found, using the first two"; for (size_t i = 0; i < v.size() && i < 2; i++) { cam[i] = std::make_unique<rig::Cam>(); cam[i]->info = v[i]; int k = i; cam[i]->sink = [this, k](rig::Shot f) { got(k, std::move(f)); }; bool ok = cam[i]->start(trig ? 120 : 30, a.exp, trig); printf("camera %zu: %s on USB %s: %s%s%s\n", i, v[i].node.c_str(), v[i].port.c_str(), ok ? "running" : cam[i]->error.c_str(), cam[i]->notes.empty() ? "" : " | ", cam[i]->notes.c_str()); }      // triggered: must be the 120 fps mode, at 30 they take every 2nd pulse
     if (trig) nano_i2 = nano.cmd("?").find("patterns i2") != string::npos; printf("Nano: %s%s\n", trig ? nano.banner.substr(0, 40).c_str() : nano.error.c_str(), trig ? (nano_i2 ? " (LED/laser/laser pattern available)" : " (older firmware: LED/laser only)") : ""); if (trig) nano.cmd("g"); still_since = mono_ms(); pairs.clear(); pairs.dropped = pairs.lonely = 0;
-    if (calibrating) { for (auto &c : cam) if (c) c->exposure(cal_exp); if (trig) nano.cmd("l0"); } }      // woke up mid-calibration: its settings again      // frames that piled up while starting aren't "skipped"
+    if (calibrating) { for (auto &c : cam) if (c) c->exposure(cal_exp); if (trig) nano.cmd("l0"); }
+    if (lchk && trig) { nano.cmd("i0"); nano.cmd("l0"); nano.cmd(lchk == 'A' ? "m3" : "m4"); nano.cmd("r20"); } }      // woke up during a laser check      // woke up mid-calibration: its settings again      // frames that piled up while starting aren't "skipped"
   string cam_err;
 
   void begin() {
     // scanning needs a calibration (a replay may run uncalibrated: no harm)
     if (state == SCAN || (!calibrated && !playing())) return; tr = std::make_unique<trk::Tracker>(); tr->cal = cal; tr->o.async = true; tr->o.interleave = playing() ? rig::slurp(src + "/meta.json").find("\"interleave\": false") == string::npos : trig; epoch = 0; look_f = -1; nrate = skipped = 0; t_img.clear(); t_trk.clear(); t_lat.clear(); Coverage::Job j; j.rebuild = true; cov.put(j);
-    wakelock(true); if (nano.ok()) { nano.cmd("r" + std::to_string(a.rate)); nano.cmd("l1"); cur_i = 1; cur_m = lmode == "detail" ? 2 : 1; nano.cmd("i1"); nano.cmd("m" + std::to_string(cur_m)); nano.cmd("g"); lasers_on = true; } seenv.clear(); revisit = 0; mode_since = steady_since = -1; t_mode[0] = t_mode[1] = 0; last_tick = mono_ms(); speed_ok = cur_m == 2 ? 35 : 120; pairs.clear(); pairs.dropped = pairs.lonely = 0;
+    lchk = 0; wakelock(true); if (nano.ok()) { nano.cmd("r" + std::to_string(a.rate)); nano.cmd("l1"); cur_i = 1; cur_m = lmode == "detail" ? 2 : 1; nano.cmd("i1"); nano.cmd("m" + std::to_string(cur_m)); nano.cmd("g"); lasers_on = true; } seenv.clear(); revisit = 0; mode_since = steady_since = -1; t_mode[0] = t_mode[1] = 0; last_tick = mono_ms(); speed_ok = cur_m == 2 ? 35 : 120; pairs.clear(); pairs.dropped = pairs.lonely = 0;
     { std::lock_guard<std::mutex> l(sm); s.ok = false; s.lost_for = s.matches = s.frame = s.n_ok = s.n_dotf = 0; s.dist = -1; s.epoch = 0; s.saved.clear(); s.dotbuf.clear(); s.T = {}; }
     time_t now = time(nullptr); char d[64]; strftime(d, sizeof d, "/scan_%Y%m%d_%H%M%S", localtime(&now)); dir = a.scans + d; rec_on = (!playing() || a.record) && rec.start(dir, tr->o.interleave, a.rate, a.exp); rec_fail = (!playing() || a.record) && !rec_on; t_start = mono_ms(); state = SCAN; printf("scan started%s\n", rec_on ? (" -> " + dir).c_str() : ""); }
   // ---- fast / detail lasers. Fast: both lasers in every laser frame (2 lines per frame: big areas twice as fast).
@@ -189,6 +190,31 @@ class Scanner {
     int i = nano_i2 && steady_since > 0 && now - steady_since > 2000 ? 2 : 1;                                                              // shaky tracking: back to a dot frame every other frame
     if (m != cur_m) { nano.cmd("m" + std::to_string(m)); cur_m = m; mode_since = now; speed_ok = m == 2 ? 35 : 120; printf("lasers: %s (revisit %.0f%%)\n", m == 1 ? "fast, both" : "detail, one at a time", 100 * revisit); }
     if (i != cur_i) { nano.cmd("i" + std::to_string(i)); cur_i = i; } }
+  // ---- laser check: one laser at a time on a flat wall; live line width, brightness and how flat the wall measures
+  char lchk = 0; std::unique_ptr<trk::Tracker> ltr; std::mutex lm; double lc_t = 0;
+  struct LC { float w[2] = {0, 0}, pk[2] = {0, 0}, clip[2] = {0, 0}, rows[2] = {0, 0}, flat = 0, dist = 0, best = 0; int n = 0; vector<float> hist; } lc;
+  void laser_check(char which) {
+    lchk = which; { std::lock_guard<std::mutex> l(lm); lc = LC(); } ltr.reset();
+    if (which) { ltr = std::make_unique<trk::Tracker>(); ltr->cal = cal; ltr->o.GRAZE_DEG = 0; ltr->o.PLANE_FIT_PTS = 1 << 30; }           // plain triangulation: no plane filter, no streak filter
+    if (nano.ok()) { if (which) { nano.cmd("i0"); nano.cmd("l0"); nano.cmd(which == 'A' ? "m3" : "m4"); nano.cmd("r20"); } else { nano.cmd("m0"); nano.cmd(preview ? "l1" : "l0"); nano.cmd("r" + std::to_string(IDLE_HZ)); } }
+    printf("laser check: %s\n", which ? (which == 'A' ? "laser A" : "laser B") : "off"); }
+  void laser_check_frame(rig::Shot *f) {
+    if (!both(0, f)) return; both(1, nullptr); float w[2] = {0, 0}, pk[2] = {0, 0}, cl[2] = {0, 0}, rows[2] = {0, 0};
+    for (int c = 0; c < 2; c++) { vector<float> ws; vector<int> ps; int clip = 0; im[c].laser_widths(ws, ps, clip); rows[c] = ws.size(); if (ws.size() < 20) continue;
+      std::nth_element(ws.begin(), ws.begin() + ws.size() / 2, ws.end()); w[c] = ws[ws.size() / 2]; std::nth_element(ps.begin(), ps.begin() + ps.size() / 2, ps.end()); pk[c] = ps[ps.size() / 2]; cl[c] = (float)clip / ws.size(); }
+    trk::Frame fr; for (int c = 0; c < 2; c++) fr.peaks[c] = im[c].peaks; vector<V3> L = ltr ? ltr->laser_rig(fr) : vector<V3>{}; float flat = 0, dist = 0;
+    if (L.size() >= 40) {                                                                       // the wall: points of one laser line lie on a line in 3D; scatter around that line = precision
+      for (int it = 0; it < 2; it++) { V3 m; for (auto &p : L) m = m + p; m = m * (1.0 / L.size()); double C[3][3] = {}; for (auto &p : L) { V3 e = p - m; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) C[i][j] += e[i] * e[j]; }
+        V3 d{1, 0, 0}; for (int k = 0; k < 30; k++) { V3 nd{C[0][0] * d.x + C[0][1] * d.y + C[0][2] * d.z, C[1][0] * d.x + C[1][1] * d.y + C[1][2] * d.z, C[2][0] * d.x + C[2][1] * d.y + C[2][2] * d.z}; d = nd * (1 / trk::norm(nd)); }
+        vector<double> r; for (auto &p : L) { V3 e = p - m; r.push_back(trk::norm(e - d * trk::dot(e, d))); } vector<double> s = r; std::sort(s.begin(), s.end()); double med = s[s.size() / 2];
+        if (it == 0) { vector<V3> k; for (size_t i = 0; i < L.size(); i++) if (r[i] < 4 * med + .3) k.push_back(L[i]); if (k.size() >= 40) L = k; } else { double q = 0; for (double x : r) q += x * x; flat = std::sqrt(q / r.size()); dist = trk::norm(m); } } }
+    std::lock_guard<std::mutex> l(lm); auto ema = [&](float &a, float b) { a = lc.n ? a + .25f * (b - a) : b; };
+    for (int c = 0; c < 2; c++) { if (w[c] > 0) ema(lc.w[c], w[c]); ema(lc.pk[c], pk[c]); ema(lc.clip[c], cl[c]); lc.rows[c] = rows[c]; } if (flat > 0) { ema(lc.flat, flat); ema(lc.dist, dist); } lc.n++;
+    double now = mono_ms(); if (now - lc_t > 250 && lc.w[0] > 0) { lc_t = now; float v = (lc.w[0] + (lc.w[1] > 0 ? lc.w[1] : lc.w[0])) / 2; lc.hist.push_back(v); if (lc.hist.size() > 240) lc.hist.erase(lc.hist.begin()); if (lc.hist.size() > 4 && (lc.best == 0 || v < lc.best)) lc.best = v; } }
+  string laser_check_json() {
+    std::lock_guard<std::mutex> l(lm); char b[400]; double f = cal.f > 0 ? cal.f : 1; string o; snprintf(b, sizeof b, "{\"laser\":\"%c\",\"frames\":%d,\"flat_mm\":%.4f,\"dist_mm\":%.0f,\"best_px\":%.2f,\"cams\":[", lchk ? lchk : '-', lc.n, lc.flat, lc.dist, lc.best); o = b;
+    for (int c = 0; c < 2; c++) { snprintf(b, sizeof b, "%s{\"width_px\":%.2f,\"width_mm\":%.3f,\"peak\":%.0f,\"clipped\":%.2f,\"rows\":%.0f}", c ? "," : "", lc.w[c], lc.dist > 0 ? lc.w[c] * lc.dist / f : 0, lc.pk[c], lc.clip[c], lc.rows[c]); o += b; }
+    o += "],\"hist\":["; for (size_t i = 0; i < lc.hist.size(); i++) { snprintf(b, sizeof b, "%s%.2f", i ? "," : "", lc.hist[i]); o += b; } return o + "]}"; }
   string dir; bool rec_fail = false;
 
   static double pct(vector<double> v, double p) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, size_t(p * v.size()))]; }
@@ -219,6 +245,7 @@ class Scanner {
 #ifdef HAVE_CALIB
     if (state != SCAN && calibrating) { if (both(0, f)) { cb.frame(im[0].g.data(), im[1].g.data()); auto_exposure(); } return; }      // calibrating: every pair to the board detector
 #endif
+    if (state != SCAN && lchk) { laser_check_frame(f); return; }
     if (state != SCAN) { static double last = 0; if (t0 - last < 100) return; last = t0; if (both(0, f)) { std::lock_guard<std::mutex> l(sm); for (int c = 0; c < 2; c++) s.dots[c] = im[c].dots.size(); } return; }      // idle: just the dot count, 10x a second
     if (!both(0, f)) { skipped++; return; } if (im[0].dots.size() + im[1].dots.size() < 3) both(1, nullptr); double t1 = mono_ms(); trk::Frame fr; fr.mean = im[0].mean; for (int c = 0; c < 2; c++) { fr.dots[c] = im[c].dots; fr.peaks[c] = im[c].peaks; }
     trk::Info in = tr->process(fr); int dist = -1; if (in.ok && !tr->placed.empty()) { auto &r = tr->rec[tr->placed.back()]; if (r.L && !r.L->empty()) { vector<double> z; for (auto &x : *r.L) z.push_back(trk::norm(x)); std::nth_element(z.begin(), z.begin() + z.size() / 2, z.end()); dist = z[z.size() / 2]; } } note_lines(in.dots, in.ok); refresh(false); double t2 = mono_ms(); t_img.push_back(t1 - t0); t_trk.push_back(t2 - t1); if (!playing() || src_pace == 50) t_lat.push_back(t2 - std::max(f[0].ts, f[1].ts)); nrate++;
@@ -256,6 +283,7 @@ class Scanner {
 #endif
     else if (w == "cal_reload") cal_reload();
     else if (w == "preview") { preview = c.second == "1"; if (nano.ok()) nano.cmd(preview ? "l1" : "l0"); }      // Cameras view open: light the dots
+    else if (w == "laser_check" && state != SCAN && !calibrating) laser_check(c.second == "A" ? 'A' : c.second == "B" ? 'B' : 0);
     else if (w == "laser_mode" && (c.second == "auto" || c.second == "fast" || c.second == "detail")) { lmode = c.second; mode_since = -1; printf("laser mode: %s\n", lmode.c_str()); }
     else if (w == "lasers" && nano.ok()) { lasers_on = !lasers_on; nano.cmd(lasers_on ? "m1" : "m0"); } }
 
@@ -336,12 +364,14 @@ class Scanner {
     }
     if (r.path == "/ping") { static const char *N[] = {"ready", "scanning", "finishing", "done"}; return {200, "text/plain", N[state]}; }      // for the app: is it up, is a scan running (without waking the rig)
     if (r.path == "/scans") return {200, "application/json", scans_json()}; if (r.path == "/cloud") { auto i = r.q.find("name"); return cloud(i == r.q.end() ? "" : i->second, num("max") ? num("max") : 2000000); }
+    if (r.path == "/lasercheck") { seen = mono_ms(); return {200, "application/json", laser_check_json()}; }
     if (r.path == "/status") { if (!r.q.count("quiet")) seen = mono_ms(); return {200, "application/json", status()}; } if (r.path == "/voxels") return {200, "application/octet-stream", cov.voxels(num("since"))}; if (r.path == "/levels") return {200, "application/octet-stream", cov.levels(num("since"))};
     if (r.path == "/shapes") return {200, "application/json", "{\"ver\":0,\"cyl\":[],\"planes\":0,\"tiles\":0,\"secs\":0}"}; if (r.path == "/shapes_all") return {200, "application/json", "[]"}; if (r.path == "/dots") { std::lock_guard<std::mutex> l(sm); return {200, "application/octet-stream", s.dotbuf}; }
     if (r.path == "/preview") { rig::Jpeg j; { std::lock_guard<std::mutex> l(pm); j = shown[num("cam") & 1]; } if (!j) return {404, "text/plain", "no picture yet"}; return {200, "image/jpeg", string(j->begin(), j->end())}; }
     if (r.path == "/" || r.path == "/index.html") { Res o = file("viewer.html", "text/html; charset=utf-8"); size_t k = o.body.rfind("</body>"); if (o.code == 200 && k != string::npos) o.body.insert(k, "<script type=\"module\" src=\"./controls.js\"></script>\n"); return o; }
     if (r.path == "/library.html" || r.path == "/library") return file("library.html", "text/html; charset=utf-8");
     if (r.path == "/calibrate.html" || r.path == "/calibrate") return file("calibrate.html", "text/html; charset=utf-8");
+    if (r.path == "/lasercheck.html") return file("lasercheck.html", "text/html; charset=utf-8");
     if (r.path == "/board.png") return file("board.png", "image/png");
     for (const char *n : {"controls.js", "three.module.min.js", "OrbitControls.js"}) if (r.path == string("/") + n) return file(n, "text/javascript"); return {404, "text/plain", "not found"}; }
 

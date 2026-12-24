@@ -167,3 +167,12 @@ The mesh only has surface where the scan has points, and a spot needs **both cam
 same time. Around rods close to a plate or to each other, one of the three is usually blocked, so the back stays
 empty even after many passes over the front. Sweep along the rod from both sides at roughly 45° (not just from above),
 and look at it in **Past scans → View** before stopping: gaps you can see there will be gaps in the mesh.
+
+## Focusing the lasers (Laser check)
+
+Menu → **Laser check** (laptop: Past scans → Laser check). Point the rig square at a flat, light wall about 40 cm
+away. One laser shines at a time; the screen shows the line's width (at half its brightness) in both cameras, how
+noisy the wall measures, and a graph with the best width so far. Turn the laser's focus slowly until the width
+bottoms out, then do the other laser. A sharper line puts each point more precisely. Warnings appear if the line
+clips (too bright: it looks wider than it is) or you're not at about 40 cm. On the 24 Dec scans the lines were about
+7.5 px (laser A) and 9.5 px (laser B) wide, roughly 1.4-1.8 mm at 40 cm: there is room.

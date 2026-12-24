@@ -53,6 +53,18 @@ class Image {
       for (int b = 0; b < nb; b++) { const uint16_t *q = &box[4 * (y * nb + b)]; bool hit = false; for (int ty = q[1]; ty <= q[3] && !hit; ty++) for (int tx = q[0]; tx <= q[2]; tx++) hit |= tile[ty * tw + tx] >= TH; if (hit) need[b] = need[b + 1] = need[b + 2] = 1, any = true; }
       if (any && rectify_row(y, need) >= TH) row_peaks(y); } }
 
+ // Laser check: for every peak find_laser found, the line's width at half its height (FWHM, px, on the rectified row,
+  // sub-pixel), its peak brightness above the background, and whether it clips (>= 250: a clipped line looks wider and
+  // flat-topped, and its centre is found less precisely).
+  void laser_widths(vector<float> &w, vector<int> &pk, int &clipped) const {
+    w.clear(); pk.clear(); clipped = 0;
+    for (auto &p : peaks) { int y = (int)p[1], x0 = (int)std::lround(p[0]); if (x0 < 30 || x0 >= W - 30) continue; const uint8_t *q = &r[y * W];
+      int c = x0; for (int k = -3; k <= 3; k++) if (q[x0 + k] > q[c]) c = x0 + k; int top = q[c];
+      int bg = 255; for (int k = 15; k <= 28; k++) bg = std::min<int>(bg, std::min(q[c - k], q[c + k]));
+      if (top - bg < 25) continue; double half = bg + (top - bg) / 2.0; int a = c, b = c;
+      while (a > c - 14 && q[a - 1] >= half) a--; while (b < c + 14 && q[b + 1] >= half) b++; if (a <= c - 14 || b >= c + 14) continue;      // no clear edges: not a clean line here
+      double la = a - (q[a] - half) / std::max(1.0, (double)q[a] - q[a - 1]), rb = b + (q[b] - half) / std::max(1.0, (double)q[b] - q[b + 1]);
+      w.push_back((float)(rb - la)); pk.push_back(top - bg); clipped += top >= 250; } }
  private:
   vector<uint8_t> r, seen; vector<int> st, px; vector<int16_t> m1; vector<uint16_t> m2, box; int32_t wt[1024][4]; uint8_t tile[(W >> TL) * ((H >> TL) + 1)];
   int at(int x, int y) const { return x >= 0 && y >= 0 && x < W && y < H ? g[y * W + x] : 0; }

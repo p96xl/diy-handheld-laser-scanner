@@ -51,7 +51,7 @@ public class Main extends Activity {
     static final int BG = 0xff111418, PANEL = 0xdd14181e, TEXT = 0xffe8eaed, MUTED = 0xff9aa3ad, RED = 0xffe5484d, YEL = 0xfff5a524, GRN = 0xff30a46c;
     static final int[] LV = {0xe5484d, 0xe5484d, 0xf5a524, 0xc9d94c, 0x30a46c};           // coverage colours: seen 1x, 3x, 6x, 12x+
     Engine eng; SharedPreferences prefs; HandlerThread ioT; Handler io; FrameLayout root; boolean resumed;
-    enum Screen { MENU, SCAN, LIBRARY, VIEWER, CALIB } Screen screen = Screen.MENU, libBack = Screen.MENU;
+    enum Screen { MENU, SCAN, LIBRARY, VIEWER, CALIB, LASER } Screen screen = Screen.MENU, libBack = Screen.MENU;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b); synchronized (Engine.LIFE) { windows++; }
@@ -59,7 +59,7 @@ public class Main extends Activity {
         prefs = getSharedPreferences("s", MODE_PRIVATE); eng = new Engine(this, prefs.getString("mode", "auto"));
         ioT = new HandlerThread("io"); ioT.start(); io = new Handler(ioT.getLooper());
         root = new FrameLayout(this); root.setBackgroundColor(BG); root.setFitsSystemWindows(true); setContentView(root);
-        buildMenu(); buildScan(); buildLibrary(); buildViewer();
+        buildMenu(); buildScan(); buildLibrary(); buildViewer(); buildLaser();
         show(Screen.MENU); startEngine();
     }
     void startEngine() {
@@ -85,12 +85,13 @@ public class Main extends Activity {
 
     void show(Screen s) {
         Screen old = screen; screen = s;
-        View v = s == Screen.MENU ? menu : s == Screen.SCAN ? scan : s == Screen.LIBRARY ? lib : s == Screen.VIEWER ? viewer : calibView();
+        View v = s == Screen.MENU ? menu : s == Screen.SCAN ? scan : s == Screen.LIBRARY ? lib : s == Screen.VIEWER ? viewer : s == Screen.LASER ? laserV : calibView();
         for (int i = 0; i < root.getChildCount(); i++) { View c = root.getChildAt(i); c.setVisibility(c == v ? View.VISIBLE : View.GONE); }
         if (old == Screen.SCAN && s != Screen.SCAN && camsOpen) closeCams();
         if (s == Screen.SCAN) { scanCloud.onResume(); pollScan(); } else scanCloud.onPause();
         if (s == Screen.VIEWER) viewCloud.onResume(); else viewCloud.onPause();
         if (s == Screen.LIBRARY) loadLibrary();
+        if (s == Screen.LASER && old != Screen.LASER) openLaser(lcWhich); if (old == Screen.LASER && s != Screen.LASER) io.post(() -> eng.cmd("laser_check", "off"));
     }
 
     // ------------------------------------------------------------------ menu
@@ -99,7 +100,7 @@ public class Main extends Activity {
         LinearLayout m = col(); m.setGravity(Gravity.CENTER); m.setPadding(dp(32), dp(32), dp(32), dp(32));
         TextView t = text(28, Color.WHITE); t.setText("3D Scanner"); t.setGravity(Gravity.CENTER); m.addView(t);
         menuNote = text(15, 0xffb4bcc4); menuNote.setGravity(Gravity.CENTER); menuNote.setPadding(0, dp(12), 0, dp(20)); m.addView(menuNote);
-        for (Object[] o : new Object[][]{{"Scan", Screen.SCAN}, {"Past scans", Screen.LIBRARY}, {"Calibrate", Screen.CALIB}}) {
+        for (Object[] o : new Object[][]{{"Scan", Screen.SCAN}, {"Past scans", Screen.LIBRARY}, {"Calibrate", Screen.CALIB}, {"Laser check", Screen.LASER}}) {
             Button x = btn((String) o[0], v -> { if (o[1] == Screen.LIBRARY) libBack = Screen.MENU; show((Screen) o[1]); }); x.setTextSize(18); LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(dp(280), dp(60)); l.topMargin = dp(10); m.addView(x, l); }
         modeBtn = btn("", v -> { String md = eng.mode.equals("auto") ? "noroot" : eng.mode.equals("noroot") ? "root" : "auto"; prefs.edit().putString("mode", md).apply(); eng.mode = md; showMode();
             menuNote.setText("Restarting the scanner..."); io.post(() -> { eng.stop(); runOnUiThread(this::startEngine); }); });
@@ -309,11 +310,61 @@ public class Main extends Activity {
         calib.loadUrl("http://127.0.0.1:8765/calibrate.html"); return calib;
     }
 
+    // ------------------------------------------------------------------ laser check: focus the lasers on a wall
+    View laserV; TextView lcBig, lcInfo, lcWarn; Spark lcSpark; Button lcA, lcB; char lcWhich = 'A'; boolean lcPolling;
+    void buildLaser() {
+        LinearLayout l = col(); l.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout h = row(); TextView t = text(22, Color.WHITE); t.setTypeface(Typeface.DEFAULT_BOLD); t.setText("Laser check"); h.addView(t, new LinearLayout.LayoutParams(0, -2, 1)); h.addView(btn("Done", v -> show(Screen.MENU))); l.addView(h);
+        TextView tip = text(14, MUTED); tip.setPadding(0, dp(8), 0, dp(12)); tip.setText("Point the rig square at a flat, light wall about 40 cm away. One laser shines at a time. Turn that laser's focus slowly and watch the width: the smaller, the sharper. The graph marks the best so far, so you can tell when you've gone past it and come back.");
+        l.addView(tip);
+        LinearLayout b = row(); lcA = btn("Laser A", v -> openLaser('A')); lcB = btn("Laser B", v -> openLaser('B')); b.addView(lcA, gap()); b.addView(lcB, gap()); l.addView(b);
+        lcBig = text(46, Color.WHITE); lcBig.setTypeface(Typeface.DEFAULT_BOLD); lcBig.setPadding(0, dp(18), 0, 0); l.addView(lcBig);
+        lcInfo = text(14, TEXT); lcInfo.setTypeface(Typeface.MONOSPACE); lcInfo.setPadding(0, dp(6), 0, dp(6)); l.addView(lcInfo);
+        lcWarn = text(15, YEL); l.addView(lcWarn);
+        lcSpark = new Spark(); LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(170)); sp.topMargin = dp(12); l.addView(lcSpark, sp);
+        laserV = l; root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+    }
+    void openLaser(char w) { lcWhich = w; lcA.setTextColor(w == 'A' ? GRN : TEXT); lcB.setTextColor(w == 'B' ? GRN : TEXT); lcBig.setText("…"); lcInfo.setText(""); lcWarn.setText(""); lcSpark.set(new float[0], 0);
+        io.post(() -> eng.cmd("laser_check", String.valueOf(w))); pollLaser(); }
+    void pollLaser() {
+        if (screen != Screen.LASER || lcPolling) return; lcPolling = true;
+        io.post(() -> { JSONObject j = eng.json("/lasercheck"); runOnUiThread(() -> { lcPolling = false; if (j != null) laserUi(j); if (screen == Screen.LASER) io.postDelayed(() -> runOnUiThread(this::pollLaser), 250); }); }); }
+    void laserUi(JSONObject j) {
+        JSONArray c = j.optJSONArray("cams"); if (c == null || c.length() < 2) return; JSONObject a = c.optJSONObject(0), b = c.optJSONObject(1);
+        double wa = a.optDouble("width_px"), wb = b.optDouble("width_px"), ma = a.optDouble("width_mm"), mb = b.optDouble("width_mm"), best = j.optDouble("best_px"), dist = j.optDouble("dist_mm"), flat = j.optDouble("flat_mm");
+        int n = 0; double px = 0, mm = 0; if (wa > 0) { px += wa; mm += ma; n++; } if (wb > 0) { px += wb; mm += mb; n++; }
+        if (n == 0) { lcBig.setText("no line"); lcBig.setTextColor(MUTED); } else { px /= n; mm /= n; lcBig.setText(mm > 0 ? String.format(Locale.US, "%.2f mm", mm) : String.format(Locale.US, "%.1f px", px)); lcBig.setTextColor(best > 0 && px <= best * 1.05 ? GRN : Color.WHITE); }
+        lcInfo.setText(String.format(Locale.US, "Camera A  %s\nCamera B  %s\nWall      %s\nBest      %s",
+            wa > 0 ? String.format(Locale.US, "%.1f px · %.2f mm · brightness %d", wa, ma, a.optInt("peak")) : "no line",
+            wb > 0 ? String.format(Locale.US, "%.1f px · %.2f mm · brightness %d", wb, mb, b.optInt("peak")) : "no line",
+            flat > 0 ? String.format(Locale.US, "%.3f mm noise at %.0f mm", flat, dist) : "-", best > 0 ? String.format(Locale.US, "%.1f px", best) : "-"));
+        StringBuilder w = new StringBuilder();
+        if (j.optInt("frames") == 0) w.append("Waiting for the cameras (is the rig plugged in?)\n");
+        else if (n == 0) w.append("No laser line seen: aim it at the wall, and check the laser is on.\n");
+        if (a.optDouble("clipped") > .2 || b.optDouble("clipped") > .2) w.append("The line is too bright (it clips), which makes it look wider: use a darker wall, or lower the exposure in Cameras.\n");
+        if (dist > 0 && (dist < 330 || dist > 470)) w.append(String.format(Locale.US, "Move to about 40 cm from the wall (now %.0f cm).\n", dist / 10));
+        lcWarn.setText(w.toString().trim());
+        JSONArray hs = j.optJSONArray("hist"); float[] hv = new float[hs == null ? 0 : hs.length()]; for (int i = 0; i < hv.length; i++) hv[i] = (float) hs.optDouble(i); lcSpark.set(hv, (float) best);
+    }
+    /** Width over the last minute, with the best-so-far line. */
+    class Spark extends View {
+        float[] v = new float[0]; float best; final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Spark() { super(Main.this); setBackground(round(0xff1d232b, 0, 10)); }
+        void set(float[] h, float b) { v = h; best = b; invalidate(); }
+        @Override protected void onDraw(Canvas g) {
+            float W = getWidth(), H = getHeight(), pad = dp(10); p.setTextSize(dp(12)); p.setColor(MUTED); g.drawText("line width, last minute (lower = sharper)", pad, pad + dp(10), p); if (v.length < 2) return;
+            float lo = Float.MAX_VALUE, hi = 0; for (float x : v) { lo = Math.min(lo, x); hi = Math.max(hi, x); } lo = Math.max(0, lo - .5f); hi += .5f; float top = pad + dp(18), bot = H - pad;
+            if (best > 0) { float y = bot - (best - lo) / (hi - lo) * (bot - top); p.setColor(GRN); p.setStrokeWidth(dp(1)); g.drawLine(pad, y, W - pad, y, p); g.drawText(String.format(Locale.US, "best %.1f px", best), W - pad - dp(80), y - dp(4), p); }
+            p.setColor(Color.WHITE); p.setStrokeWidth(dp(2)); for (int i = 1; i < v.length; i++) { float x0 = pad + (i - 1) * (W - 2 * pad) / (v.length - 1), x1 = pad + i * (W - 2 * pad) / (v.length - 1);
+                g.drawLine(x0, bot - (v[i - 1] - lo) / (hi - lo) * (bot - top), x1, bot - (v[i] - lo) / (hi - lo) * (bot - top), p); } }
+    }
+
     // ------------------------------------------------------------------ navigation + lifecycle
     @SuppressWarnings("deprecation") @Override public void onBackPressed() {
         if (screen == Screen.SCAN && camsOpen) { closeCams(); return; }
         if (screen == Screen.VIEWER) { show(Screen.LIBRARY); return; }
         if (screen == Screen.LIBRARY) { show(libBack == Screen.LIBRARY ? Screen.MENU : libBack); return; }
+        if (screen == Screen.LASER) { show(Screen.MENU); return; }
         if (screen == Screen.CALIB) { io.post(() -> eng.cmd("cal_stop", "")); calib.loadUrl("about:blank"); show(Screen.MENU); return; }
         if (screen == Screen.SCAN) {
             String s = st == null ? "" : st.optString("state");
