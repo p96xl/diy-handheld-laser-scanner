@@ -188,3 +188,7 @@ MJPEG at q90 being as good as raw, red LED rings and 6 mm dots. Its documentatio
   tangent planes per voxel and extracts the surface (surface nets), keeping only places backed by enough data. Gaps
   between laser lines fill in, a doubled layer from drift averages into one, and where there's no data the surface
   ends rather than inventing a blob. A Replay writes the file for older scans.
+  Then every vertex is moved onto a small curved patch (quadratic, 6 mm across) fitted to its surroundings: the 2-4 mm
+  ripple from pose error and noise goes (plate ripple 0.144 -> 0.105 mm on the bracket), curves bigger than the patch
+  (an 18 mm rod) stay round, and neighbours on another level are left out, so steps stay sharp. Pockmarks up to ~5 mm
+  get closed; bigger openings (real holes, sides that were never seen) stay open. ~8 s on the phone.

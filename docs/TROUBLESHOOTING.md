@@ -160,3 +160,10 @@ phone: re-run `native/phone/install.sh`.
 **First minute after power-on is a bit off**
 The camera boards warm up and settle (~0.5 px over ~90 s).
 → Plug in a minute before scanning (the calibration tool waits 2 minutes for the same reason).
+
+## Round parts (rods, tubes) come out as half-shells in the mesh
+
+The mesh only has surface where the scan has points, and a spot needs **both cameras and the laser** to see it at the
+same time. Around rods close to a plate or to each other, one of the three is usually blocked, so the back stays
+empty even after many passes over the front. Sweep along the rod from both sides at roughly 45° (not just from above),
+and look at it in **Past scans → View** before stopping: gaps you can see there will be gaps in the mesh.
