@@ -58,7 +58,7 @@ class Coverage {
   string levels(size_t since) { std::lock_guard<std::mutex> l(m); size_t n = d.log.size() / 2; since = std::min(since, n); return pack(n - since, d.log.data() + 2 * since, (n - since) * 8); }
   void drain() { std::unique_lock<std::mutex> l(qm); idle.wait(l, [&] { return q.empty() && !busy; }); }
  private:
-  struct Data { std::unordered_map<uint64_t, uint32_t> ix; vector<float> pos; vector<uint32_t> cnt, log; vector<int> last; size_t good = 0; int epoch = 0, look = 0; } d;
+  struct Data { std::unordered_map<uint64_t, uint32_t, KeyHash> ix; vector<float> pos; vector<uint32_t> cnt, log; vector<int> last; size_t good = 0; int epoch = 0, look = 0; } d;
   std::mutex m, qm; std::condition_variable cv, idle; std::deque<Job> q; bool quit = false, busy = false; std::thread th;
   static string pack(uint32_t n, const void *p, size_t b) { string s((char *)&n, 4); s.append((const char *)p, b); return s; }
   void add(Data &d, const T4 &T, const vector<V3> &L) { d.look++; for (auto &x : L) { V3 p = disp(T * x); int64_t a = std::floor(p.x / v), b = std::floor(p.y / v), c = std::floor(p.z / v); if (std::abs(a) >= 1 << 20 || std::abs(b) >= 1 << 20 || std::abs(c) >= 1 << 20) continue;

@@ -11,6 +11,11 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#ifndef SCANNER_KEYHASH
+#define SCANNER_KEYHASH
+// packed-coordinate keys: mix the bits (an identity hash with power-of-two buckets would use only x)
+struct KeyHash { size_t operator()(uint64_t k) const { k ^= k >> 33; k *= 0xff51afd7ed558ccdULL; k ^= k >> 33; k *= 0xc4ceb9fe1a85ec53ULL; k ^= k >> 33; return (size_t)k; } };
+#endif
 #include <vector>
 
 namespace xport {
@@ -51,14 +56,14 @@ inline Mesh mesh(const float *xyz, size_t n, double voxel, const std::function<v
   Mesh m; m.voxel = voxel; if (n < 100) return m; const int64_t B = 1 << 20;
   auto key = [&](int64_t x, int64_t y, int64_t z) { return (uint64_t)(x + B) | (uint64_t)(y + B) << 21 | (uint64_t)(z + B) << 42; };
   auto unkey = [&](uint64_t k, int64_t &x, int64_t &y, int64_t &z) { x = (int64_t)(k & 0x1FFFFF) - B; y = (int64_t)((k >> 21) & 0x1FFFFF) - B; z = (int64_t)((k >> 42) & 0x1FFFFF) - B; };
-  std::unordered_map<uint64_t, uint32_t> cnt; cnt.reserve(n / 2);
+  std::unordered_map<uint64_t, uint32_t, KeyHash> cnt; cnt.reserve(n / 2);
   for (size_t i = 0; i < n; i++) { int64_t x = std::floor(xyz[3 * i] / voxel), y = std::floor(xyz[3 * i + 1] / voxel), z = std::floor(xyz[3 * i + 2] / voxel); if (std::llabs(x) >= B || std::llabs(y) >= B || std::llabs(z) >= B) continue; cnt[key(x, y, z)]++; }
   if (progress) progress(.2);
-  std::unordered_map<uint64_t, uint8_t> fld; fld.reserve(cnt.size() * 8);                // field = occupied voxels (>= 2 points: lone strays don't count) in the 3x3x3 block around each grid point
+  std::unordered_map<uint64_t, uint8_t, KeyHash> fld; fld.reserve(cnt.size() * 8);                // field = occupied voxels (>= 2 points: lone strays don't count) in the 3x3x3 block around each grid point
   for (auto &c : cnt) { if (c.second < 2) continue; int64_t x, y, z; unkey(c.first, x, y, z); for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) fld[key(x + dx, y + dy, z + dz)]++; }
   cnt.clear(); if (progress) progress(.45);
   const float iso = 3.5f; auto F = [&](int64_t x, int64_t y, int64_t z) -> float { auto it = fld.find(key(x, y, z)); return it == fld.end() ? 0.f : it->second; };
-  std::unordered_map<uint64_t, uint32_t> vid; vid.reserve(fld.size() / 2);              // cell (min corner) -> vertex
+  std::unordered_map<uint64_t, uint32_t, KeyHash> vid; vid.reserve(fld.size() / 2);              // cell (min corner) -> vertex
   static const int E[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
   for (auto &p : fld) { int64_t X, Y, Z; unkey(p.first, X, Y, Z);
     for (int c = 0; c < 8; c++) { int64_t x = X - (c & 1), y = Y - ((c >> 1) & 1), z = Z - ((c >> 2) & 1); uint64_t k = key(x, y, z); if (vid.count(k)) continue;   // every cell touching a field point
@@ -99,7 +104,7 @@ inline Mesh tsdf(const vector<Frame> &frames, double v, const std::function<void
   auto unkey = [&](uint64_t k, int64_t &x, int64_t &y, int64_t &z) { x = (int64_t)(k & 0x1FFFFF) - O; y = (int64_t)((k >> 21) & 0x1FFFFF) - O; z = (int64_t)((k >> 42) & 0x1FFFFF) - O; };
   // 1. points into cells of v: mean position, mean direction to the camera, count
   struct P { double x = 0, y = 0, z = 0, cx = 0, cy = 0, cz = 0; int n = 0; float nx = 0, ny = 0, nz = 0; bool ok = false; };
-  std::unordered_map<uint64_t, P> cell; cell.reserve(1 << 18);
+  std::unordered_map<uint64_t, P, KeyHash> cell; cell.reserve(1 << 18);
   for (auto &f : frames) for (size_t i = 0; i + 2 < f.p.size(); i += 3) {
     double x = f.R[0] * f.p[i] + f.R[1] * f.p[i + 1] + f.R[2] * f.p[i + 2] + f.t[0], y = f.R[3] * f.p[i] + f.R[4] * f.p[i + 1] + f.R[5] * f.p[i + 2] + f.t[1], z = f.R[6] * f.p[i] + f.R[7] * f.p[i + 1] + f.R[8] * f.p[i + 2] + f.t[2];
     double dx = f.t[0] - x, dy = f.t[1] - y, dz = f.t[2] - z, L = std::sqrt(dx * dx + dy * dy + dz * dz); if (L < 1) continue;
@@ -107,7 +112,7 @@ inline Mesh tsdf(const vector<Frame> &frames, double v, const std::function<void
   vector<P> pt; pt.reserve(cell.size()); for (auto &kv : cell) { P c = kv.second; c.x /= c.n; c.y /= c.n; c.z /= c.n; pt.push_back(c); } cell.clear();
   if (progress) progress(.15);
   // 2. normals: plane through the neighbours within RN (grid of RN cells), smallest-spread direction, facing the camera
-  const double RN = std::max(2.0, 3 * v); std::unordered_map<uint64_t, vector<uint32_t>> grid; grid.reserve(pt.size());
+  const double RN = std::max(2.0, 3 * v); std::unordered_map<uint64_t, vector<uint32_t>, KeyHash> grid; grid.reserve(pt.size());
   for (uint32_t i = 0; i < pt.size(); i++) grid[key(std::floor(pt[i].x / RN), std::floor(pt[i].y / RN), std::floor(pt[i].z / RN))].push_back(i);
   for (auto &p : pt) { int64_t gx = std::floor(p.x / RN), gy = std::floor(p.y / RN), gz = std::floor(p.z / RN); double mx = 0, my = 0, mz = 0, W = 0, C[6] = {0, 0, 0, 0, 0, 0}; vector<uint32_t> nb;
     for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int c = -1; c <= 1; c++) { auto it = grid.find(key(gx + a, gy + b, gz + c)); if (it == grid.end()) continue; for (auto j : it->second) { double ex = pt[j].x - p.x, ey = pt[j].y - p.y, ez = pt[j].z - p.z; if (ex * ex + ey * ey + ez * ez < RN * RN) nb.push_back(j); } }
@@ -122,7 +127,7 @@ inline Mesh tsdf(const vector<Frame> &frames, double v, const std::function<void
     if (nx * p.cx + ny * p.cy + nz * p.cz < 0) { nx = -nx; ny = -ny; nz = -nz; } p.nx = nx; p.ny = ny; p.nz = nz; p.ok = true; }
   grid.clear(); if (progress) progress(.45);
   // 3. signed distance per voxel: Gaussian blend of distances to the nearby tangent planes
-  struct D { float wd = 0, w = 0; }; std::unordered_map<uint64_t, D> fld; fld.reserve(pt.size() * 40);
+  struct D { float wd = 0, w = 0; }; std::unordered_map<uint64_t, D, KeyHash> fld; fld.reserve(pt.size() * 40);
   const double R = 2.5 * v + .75, sg = R / 2; const int r = (int)std::ceil(R / v);
   for (auto &p : pt) { if (!p.ok) continue; int64_t X = std::llround(p.x / v), Y = std::llround(p.y / v), Z = std::llround(p.z / v); double wp = std::min(p.n, 8);
     for (int a = -r; a <= r; a++) for (int b = -r; b <= r; b++) for (int c = -r; c <= r; c++) { double ex = (X + a) * v - p.x, ey = (Y + b) * v - p.y, ez = (Z + c) * v - p.z, d2 = ex * ex + ey * ey + ez * ez; if (d2 > R * R) continue;
@@ -130,7 +135,7 @@ inline Mesh tsdf(const vector<Frame> &frames, double v, const std::function<void
   if (progress) progress(.7);
   const float WMIN = 4; auto F = [&](int64_t x, int64_t y, int64_t z, float &d) { auto it = fld.find(key(x, y, z)); if (it == fld.end() || it->second.w < WMIN) return false; d = it->second.wd / it->second.w; return true; };
   // 4. surface nets: a vertex per cell with a sign change, a quad per crossed edge
-  std::unordered_map<uint64_t, uint32_t> vid; vid.reserve(fld.size() / 4);
+  std::unordered_map<uint64_t, uint32_t, KeyHash> vid; vid.reserve(fld.size() / 4);
   static const int E[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
   for (auto &kv : fld) { int64_t x, y, z; unkey(kv.first, x, y, z); float c8[8]; bool ok = true; int neg = 0;
     for (int k = 0; k < 8 && ok; k++) { ok = F(x + (k & 1), y + ((k >> 1) & 1), z + ((k >> 2) & 1), c8[k]); neg += c8[k] < 0; } if (!ok || neg == 0 || neg == 8) continue;

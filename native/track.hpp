@@ -32,6 +32,11 @@
 #define M_PI 3.14159265358979323846   // not defined by Windows' math headers
 #endif
 
+#ifndef SCANNER_KEYHASH
+#define SCANNER_KEYHASH
+// packed-coordinate keys: mix the bits (an identity hash with power-of-two buckets would use only x)
+struct KeyHash { size_t operator()(uint64_t k) const { k ^= k >> 33; k *= 0xff51afd7ed558ccdULL; k ^= k >> 33; k *= 0xc4ceb9fe1a85ec53ULL; k ^= k >> 33; return (size_t)k; } };
+#endif
 namespace trk {
 using std::vector;
 inline double now_ms() { using namespace std::chrono; return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count(); }
@@ -129,6 +134,8 @@ struct Opt {                                     // names and values as in dottr
   double TILT_GAIN = .5, TILT_MAX = 1.5 * M_PI / 180, JUMP_MM = 12, JUMP_DEG = 4, PLANE_TOL = 1, PLANE_MIN_ANGLE = 15, MERGE_MM = 12;
   int PLANE_FIT_PTS = 40000, OPT_EVERY = 150, OPT_KF = 5, OPT_NFEV = 15;
   int FINAL_THREADS = 4;                         // the final cleanup (nothing else running then) on this many cores; cleanups while scanning use one
+  double DOT_TRIM = 0;                            // (no gain on real scans so far: dots are already ~0.3 px) final cleanup: drop dot sightings > this x the median error between the two rounds (0 = off)
+  int REFINE_ROUNDS = 3; double REFINE_NOISE = .35, REFINE_ROT_DEG = .3, REFINE_SHIFT_MM = .6;   // after the scan: nudge each laser line onto the surface the others agree on (0 rounds = off); prior widths
   int SUPPORT_FRAMES = 3; double SUPPORT_MM = 2;   // final cloud: a point needs this many different frames hitting its cell (1 = keep all)
   double GRAZE_DEG = 25;                         // laser points on surfaces seen nearly edge-on (line within this of the view ray) are dropped: the hairy streaks. 0 = keep
   double FINAL_RTOL = 1e-5;                      // final cleanup stops when a step gains less than this share of the cost: on the 2026-12-21 bracket scan
@@ -435,12 +442,23 @@ struct Tracker {
     cost(P, X, &res); ba_log.push_back({nP, nD, (int)ob.size(), it, r0, median(res)}); for (int p = 0; p < nP; p++) rec[fid[p]].T = P[p]; for (int i = 0; i < nD; i++) pos[dl[i]] = X[i]; for (int i = 0; i < N; i++) moved[i] = di[i] >= 0; }
   bool dbg = false, dbg_final = false; vector<uint8_t> moved; struct Reloc { int f, inl, n, gap; double mm; }; vector<Reloc> reloc;
 
+  // ~10% of dot centres are 1-2 px off (seen at a slant, half hidden, crossed by the laser); one bad dot tilts the whole
+  // frame. Between the two final rounds: sightings more than DOT_TRIM x the typical error (and > 1 px) are dropped, then
+  // everything is solved again without them. A frame keeps at least 6 sightings.
+  int n_trimmed = 0;
+  void trim_dots(const vector<int> &fid) {
+    vector<double> all; std::map<int, vector<double>> per;
+    for (int f : fid) { Rec &r = rec[f]; Cam cb = cal.tilted(r.delta); M3 Rt = tr(r.T.R); auto &e = per[f];
+      for (auto &q : r.obs) { V2 px; double d = 99; if (q.dot >= 0 && q.dot < (int)pos.size() && project(q.cam ? cb : cal.cam[0], Rt * (pos[q.dot] - r.T.t), px)) d = std::hypot(px.x - q.xy.x, px.y - q.xy.y); e.push_back(d); all.push_back(d); } }
+    if (all.size() < 100) return; double med = median(all), cut = std::max(1.0, o.DOT_TRIM * med);
+    for (int f : fid) { Rec &r = rec[f]; auto &e = per[f]; size_t keep = 0; for (double d : e) keep += d <= cut; if (keep < 6) continue; vector<Obs> ob; for (size_t i = 0; i < r.obs.size(); i++) if (e[i] <= cut) ob.push_back(r.obs[i]); else n_trimmed++; r.obs.swap(ob); }
+    printf("dot trim: typical error %.2f px, dropped %d sightings over %.2f px\n", med, n_trimmed, cut); }
   void optimize(bool all) {
     dbg_final = all; map_ver++;
     vector<int> fs, fid; for (auto &r : rec) if (!r.second.obs.empty() && (o.WEAK_MM <= 0 || fs.empty() || pose_sigma(r.second.T, r.second.obs, r.second.delta) < o.WEAK_MM)) fs.push_back(r.first); if (fs.size() < 3) return; for (size_t i = 0; i < fs.size(); i += all ? 1 : o.OPT_KF) fid.push_back(fs[i]); if (fid.back() != fs.back()) fid.push_back(fs.back());
     std::map<int, T4> old; for (auto &r : rec) old[r.first] = r.second.T;
     for (int round = 0; round < (all ? 2 : 1); round++) { auto m = merge_duplicates(); for (auto &q : m) { merged.push_back(q); n[q.second] += n[q.first]; seen[q.second] += seen[q.first]; alive[q.first] = 0; } if (!m.empty()) for (auto &r : rec) for (auto &q : r.second.obs) { auto it = m.find(q.dot); if (it != m.end()) q.dot = it->second; }
-      moved.assign(pos.size(), 0); bundle(fid, all ? 40 : o.OPT_NFEV, all ? o.FINAL_THREADS : 1); }
+      moved.assign(pos.size(), 0); bundle(fid, all ? 40 : o.OPT_NFEV, all ? o.FINAL_THREADS : 1); if (all && round == 0 && o.DOT_TRIM > 0) trim_dots(fid); }
     vector<T4> corr; for (int f : fid) corr.push_back(rec[f].T * inv(old[f])); size_t k = 0;                     // other frames: blend of the corrections on either side
     for (auto &r : rec) { int f = r.first; while (k + 1 < fid.size() && fid[k + 1] <= f) k++; if (fid[k] == f || r.second.interp) continue;
       T4 a = corr[k] * old[f]; if (o.WEAK_MM > 0 && f > fid[k] && k + 1 < fid.size()) a = interp(a, corr[k + 1] * old[f], (f - fid[k]) / double(fid[k + 1] - fid[k])); r.second.T = a; }
@@ -470,12 +488,63 @@ struct Tracker {
   // After the final cleanup: keep laser points only where several frames agree (a SUPPORT_MM cell hit by >= SUPPORT_FRAMES
   // different frames). Sweeps overlap, so real surface is hit again and again; lines from a moment the pose was off, or
   // background swept once in passing, aren't: they were the hairs / ghost lines around scans.
+  // After the scan: every laser line gets a small rigid nudge (rotation about its own centre + shift) so it agrees with the
+  // surface all the other lines describe, held near its tracked pose by a prior. Rigid per line: a line's own shape (a
+  // flare, a hinge) moves as one piece and can't be flattened; what goes away is the per-frame pose error behind the
+  // doubled layers and the ridges along the strokes. The reference: 1 mm cells, local planes from the neighbours (only
+  // where the neighbourhood is flat enough to say which way the surface faces).
+  struct Surfel { V3 c, n; };
+  double refine_shift = 0, refine_rot = 0; int refine_frames = 0;
+  void refine_laser() {
+    if (o.REFINE_ROUNDS <= 0) return; const double v = 1.0; const int64_t O = 1 << 20; const int BLK = 100;    // time blocks of 100 frames (2 s)
+    auto key = [&](int64_t x, int64_t y, int64_t z) { return (uint64_t)(x + O) | (uint64_t)(y + O) << 21 | (uint64_t)(z + O) << 42; };
+    auto ck = [&](V3 w) { return key(std::floor(w.x / v), std::floor(w.y / v), std::floor(w.z / v)); };
+    vector<std::pair<const int, Rec> *> fr; for (auto &r : rec) if (r.second.L && r.second.L->size() >= 30) fr.push_back(&r);
+    vector<T4> T0; for (auto *r : fr) T0.push_back(r->second.T);
+    for (int round = 0; round < o.REFINE_ROUNDS; round++) {
+      double tR = now_ms(); struct B { int b; V3 s; int n; }; struct Acc { V3 s; double C[6] = {0, 0, 0, 0, 0, 0}; int n = 0; vector<B> bl; };
+      std::unordered_map<uint64_t, Acc, KeyHash> cell; cell.reserve(1 << 18);
+      for (auto *r : fr) { int b = r->first / BLK; for (auto &p : *r->second.L) { V3 w = r->second.T * p; Acc &a = cell[ck(w)]; V3 q = w - a.s * (a.n ? 1.0 / a.n : 0.0); (void)q;
+          a.s = a.s + w; a.C[0] += w.x * w.x; a.C[1] += w.x * w.y; a.C[2] += w.x * w.z; a.C[3] += w.y * w.y; a.C[4] += w.y * w.z; a.C[5] += w.z * w.z; a.n++;
+          if (a.bl.empty() || a.bl.back().b != b) a.bl.push_back({b, w, 1}); else { a.bl.back().s = a.bl.back().s + w; a.bl.back().n++; } } }
+      std::unordered_map<uint64_t, V3, KeyHash> nrm; nrm.reserve(cell.size());                         // surface direction per cell (from all frames: the direction barely depends on the pose error)
+      for (auto &kv : cell) { int64_t x = (int64_t)(kv.first & 0x1FFFFF) - O, y = (int64_t)((kv.first >> 21) & 0x1FFFFF) - O, z = (int64_t)((kv.first >> 42) & 0x1FFFFF) - O; Acc t;
+        for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int c = -1; c <= 1; c++) { auto it = cell.find(key(x + a, y + b, z + c)); if (it == cell.end()) continue; t.s = t.s + it->second.s; for (int k = 0; k < 6; k++) t.C[k] += it->second.C[k]; t.n += it->second.n; }
+        if (t.n < 8) continue; V3 m = t.s * (1.0 / t.n); double A[3][3] = {{t.C[0] / t.n - m.x * m.x, t.C[1] / t.n - m.x * m.y, t.C[2] / t.n - m.x * m.z}, {0, t.C[3] / t.n - m.y * m.y, t.C[4] / t.n - m.y * m.z}, {0, 0, t.C[5] / t.n - m.z * m.z}}; A[1][0] = A[0][1]; A[2][0] = A[0][2]; A[2][1] = A[1][2];
+        double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        for (int sw = 0; sw < 10; sw++) for (int p = 0; p < 2; p++) for (int q = p + 1; q < 3; q++) { if (std::fabs(A[p][q]) < 1e-12) continue; double th = (A[q][q] - A[p][p]) / (2 * A[p][q]), tt = (th >= 0 ? 1 : -1) / (std::fabs(th) + std::sqrt(th * th + 1)), cs = 1 / std::sqrt(tt * tt + 1), sn = tt * cs;
+          for (int k = 0; k < 3; k++) { double a = A[k][p], b = A[k][q]; A[k][p] = cs * a - sn * b; A[k][q] = sn * a + cs * b; } for (int k = 0; k < 3; k++) { double a = A[p][k], b = A[q][k]; A[p][k] = cs * a - sn * b; A[q][k] = sn * a + cs * b; } for (int k = 0; k < 3; k++) { double a = V[k][p], b = V[k][q]; V[k][p] = cs * a - sn * b; V[k][q] = sn * a + cs * b; } }
+        int e = 0; for (int k = 1; k < 3; k++) if (A[k][k] < A[e][e]) e = k; double mid = 1e18; for (int k = 0; k < 3; k++) if (k != e) mid = std::min(mid, A[k][k]);
+        if (A[e][e] > .5 * mid) continue;                                                               // no clear surface direction here (a corner, a rod end)
+        nrm[kv.first] = {V[0][e], V[1][e], V[2][e]}; }
+      double tA = now_ms(); const double sg = o.REFINE_NOISE, sw_ = o.REFINE_ROT_DEG * M_PI / 180, st = o.REFINE_SHIFT_MM, gate = 4 * sg; double tot_s = 0, tot_r = 0; int moved = 0; long used_all = 0;
+      for (size_t f = 0; f < fr.size(); f++) { Rec &R = fr[f]->second; const int fb = fr[f]->first / BLK; V3 m; vector<V3> W; W.reserve(R.L->size()); for (auto &p : *R.L) { V3 w = R.T * p; W.push_back(w); m = m + w; } m = m * (1.0 / W.size());
+        // per point: the surface as described by OTHER passes only (frames more than ~2 s away), in its 3x3x3 neighbourhood
+        vector<V3> C(W.size()), N(W.size()); vector<char> ok(W.size(), 0);
+        for (size_t i = 0; i < W.size(); i++) { uint64_t k0 = ck(W[i]); auto nn = nrm.find(k0); if (nn == nrm.end()) continue; int64_t x = (int64_t)(k0 & 0x1FFFFF) - O, y = (int64_t)((k0 >> 21) & 0x1FFFFF) - O, z = (int64_t)((k0 >> 42) & 0x1FFFFF) - O; V3 s; int n = 0;
+          for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int c = -1; c <= 1; c++) { auto it = cell.find(key(x + a, y + b, z + c)); if (it == cell.end()) continue; for (auto &q : it->second.bl) if (std::abs(q.b - fb) > 1) { s = s + q.s; n += q.n; } }
+          if (n < 6) continue; C[i] = s * (1.0 / n); N[i] = nn->second; ok[i] = 1; }
+        for (int it = 0; it < 2; it++) {
+          double H[36] = {}, g[6] = {}; int used = 0;
+          for (size_t i = 0; i < W.size(); i++) { if (!ok[i]) continue; const V3 &w = W[i]; double r = dot(N[i], w - C[i]); if (std::fabs(r) > gate) continue;
+            V3 a = cross(w - m, N[i]); double J[6] = {a.x, a.y, a.z, N[i].x, N[i].y, N[i].z}, wt = (std::fabs(r) < sg ? 1 : sg / std::fabs(r)) / (sg * sg);
+            for (int p = 0; p < 6; p++) { g[p] += wt * J[p] * r; for (int q = 0; q < 6; q++) H[6 * p + q] += wt * J[p] * J[q]; } used++; }
+          if (used < 30) break; if (it == 0) used_all += used;
+          T4 d = R.T * inv(T0[f]); V3 dw = logm(d.R), dt = (R.T * (inv(T0[f]) * m)) - m;                    // offset from the tracked pose: rotation, and how far m moved
+          for (int p = 0; p < 3; p++) { H[7 * p] += 1 / (sw_ * sw_); g[p] += dw[p] / (sw_ * sw_); H[7 * (p + 3)] += 1 / (st * st); g[p + 3] += dt[p] / (st * st); }
+          double I[36]; if (!inv6(H, I)) break; double x[6]; for (int p = 0; p < 6; p++) { x[p] = 0; for (int q = 0; q < 6; q++) x[p] -= I[6 * p + q] * g[q]; }
+          M3 Rw = expm({x[0], x[1], x[2]}); V3 sh{x[3], x[4], x[5]}; R.T = T4{Rw * R.T.R, Rw * (R.T.t - m) + m + sh}; for (auto &w : W) w = Rw * (w - m) + m + sh; }
+        T4 d = R.T * inv(T0[f]); tot_r += angle(d.R); tot_s += norm((R.T * (inv(T0[f]) * m)) - m); moved++; }
+      printf("  round %d: reference %.0f ms (%zu cells with a direction), solve %.0f ms, %ld points used\n", round, tA - tR, nrm.size(), now_ms() - tA, used_all);
+      refine_shift = moved ? tot_s / moved : 0; refine_rot = moved ? tot_r / moved * 180 / M_PI : 0; refine_frames = moved; }
+    printf("line refinement: %d lines, mean nudge %.3f mm / %.3f deg\n", refine_frames, refine_shift, refine_rot);
+    epoch++; }
   int n_unsupported = 0;
   void drop_unsupported() {
     if (o.SUPPORT_FRAMES <= 1) return; const double v = o.SUPPORT_MM; const int64_t B = 1 << 20; struct C { int last = -1; int n = 0; };
-    std::unordered_map<uint64_t, C> cell; cell.reserve(1 << 20); auto key = [&](V3 w) { int64_t x = std::floor(w.x / v), y = std::floor(w.y / v), z = std::floor(w.z / v); return (uint64_t)((x + B) & 0x1FFFFF) | (uint64_t)((y + B) & 0x1FFFFF) << 21 | (uint64_t)((z + B) & 0x1FFFFF) << 42; };
+    std::unordered_map<uint64_t, C, KeyHash> cell; cell.reserve(1 << 20); auto key = [&](V3 w) { int64_t x = std::floor(w.x / v), y = std::floor(w.y / v), z = std::floor(w.z / v); return (uint64_t)((x + B) & 0x1FFFFF) | (uint64_t)((y + B) & 0x1FFFFF) << 21 | (uint64_t)((z + B) & 0x1FFFFF) << 42; };
     for (auto &r : rec) if (r.second.L) for (auto &p : *r.second.L) { C &c = cell[key(r.second.T * p)]; if (c.last != r.first) { c.last = r.first; c.n++; } }
     for (auto &r : rec) if (r.second.L) { vector<V3> keep; keep.reserve(r.second.L->size()); for (auto &p : *r.second.L) { if (cell[key(r.second.T * p)].n >= o.SUPPORT_FRAMES) keep.push_back(p); else n_unsupported++; } if (keep.size() != r.second.L->size()) r.second.L = pts(std::move(keep)); } }
-  void finish(bool cleanup = true) { if (job) { job->th.join(); apply(*job); t_ba.push_back(job->ms); job.reset(); } double t = now_ms(); if (o.ba && cleanup) { optimize(true); if (o.DROP_MM > 0) drop_unsure(); drop_unsupported(); } t_final = now_ms() - t; }
+  void finish(bool cleanup = true) { if (job) { job->th.join(); apply(*job); t_ba.push_back(job->ms); job.reset(); } double t = now_ms(); if (o.ba && cleanup) { optimize(true); if (o.DROP_MM > 0) drop_unsure(); refine_laser(); drop_unsupported(); } t_final = now_ms() - t; }
 };
 }  // namespace trk

@@ -173,6 +173,12 @@ MJPEG at q90 being as good as raw, red LED rings and 6 mm dots. Its documentatio
 - **Streak filter (live):** where a laser line runs almost along camera A's line of sight (a surface seen edge-on), its
   points smear out into hairs. Each point's line direction comes from its neighbours in the rows above and below; points
   whose line is within 25° of the view ray are dropped, and so are lone specks.
+- **Line refinement (after the scan):** every laser line gets a small rigid nudge (at most a few tenths of a mm /
+  degree, held near its tracked pose) so it lies on the surface described by the *other* passes: lines from within
+  ~2 s of it are left out of that reference, since they share its pose error. Rigid per line, so a line's own shape
+  (a fender flare, a hinge) moves as one piece and is never flattened. It removes part of the doubled layers and
+  ridges: on the bracket scan the steel plate went from 0.61 to 0.56 mm rms. About 3 s on the phone. There is no
+  point snapping onto detected shapes: it flattens real details (flares, hinges) that stand less proud than the noise.
 - **Frames must agree (after the scan):** sweeps overlap, so real surface gets hit by many frames. After the final
   cleanup, a point is kept only if at least 3 different frames hit its 2 mm cell. That removes the ghost lines from a
   moment the pose was off, and background swept past once.
