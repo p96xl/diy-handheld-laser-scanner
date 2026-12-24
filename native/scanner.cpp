@@ -72,7 +72,7 @@ static string unescape(const string &s) { string o; for (size_t i = 0; i < s.siz
 struct Req { string method, path; std::unordered_map<string, string> q; bool own = false; }; struct Res { int code = 200; string type = "application/json", body; };
 class Web {
  public:
-  std::function<Res(const Req &)> handle;
+  std::function<Res(const Req &)> handle; bool binary = false;      // binary: the phone app's channel (one long-lived connection, framed answers, no HTTP)
   bool start(int port, bool lan) {
 #ifdef _WIN32
     WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return false;
@@ -84,9 +84,18 @@ class Web {
 #else
         accept(fd, nullptr, nullptr);
 #endif
-       if (c == NO_SOCK) { rig::sleep_ms(20); continue; } if (active >= 32) { sock_close(c); continue; } active++; std::thread([this, c] { serve(c); sock_close(c); active--; }).detach(); } }).detach(); return true; }
+       if (c == NO_SOCK) { rig::sleep_ms(20); continue; } if (active >= 32) { sock_close(c); continue; } active++; std::thread([this, c] { if (binary) serve_bin(c); else serve(c); sock_close(c); active--; }).detach(); } }).detach(); return true; }
  private:
   sock_t fd = NO_SOCK; std::atomic<int> active{0};
+  // App channel: requests are lines "GET /status" / "POST /cmd?do=start&v=", answers are frames
+  // [u32 code][u32 type length][type][u32 body length][body] (little endian). Same handlers as the web page.
+  void serve_bin(sock_t c) { int y = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&y, sizeof y); string buf; char b[4096];
+    for (;;) { size_t e; while ((e = buf.find('\n')) == string::npos) { int n = (int)recv(c, b, sizeof b, 0); if (n <= 0 || buf.size() > 16384) return; buf.append(b, n); }
+      string line = buf.substr(0, e); buf.erase(0, e + 1); if (!line.empty() && line.back() == '\r') line.pop_back(); size_t sp = line.find(' '); if (sp == string::npos) return;
+      Req r; r.method = line.substr(0, sp); r.own = true; string u = line.substr(sp + 1); size_t k = u.find('?'); r.path = u.substr(0, k);
+      while (k != string::npos) { size_t n = u.find('&', k + 1); string p = u.substr(k + 1, n == string::npos ? n : n - k - 1); size_t q = p.find('='); if (q != string::npos) r.q[p.substr(0, q)] = unescape(p.substr(q + 1)); k = n; }
+      Res o = handle(r); string out; auto u32 = [&](uint32_t v) { out.append((const char *)&v, 4); }; u32(o.code); u32(o.type.size()); out += o.type; u32(o.body.size()); out += o.body;
+      for (size_t i = 0; i < out.size();) { int w = (int)send(c, out.data() + i, (int)(out.size() - i), SEND_FLAGS); if (w <= 0) return; i += w; } } }
   void serve(sock_t c) { sock_timeout(c, 10); int y = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&y, sizeof y); string s; char b[4096];
     while (s.find("\r\n\r\n") == string::npos) { int n = (int)recv(c, b, sizeof b, 0); if (n <= 0 || s.size() > 16384) return; s.append(b, n); }
     Req r; size_t a = s.find(' '), e = s.find(' ', a + 1); if (a == string::npos || e == string::npos) return; r.method = s.substr(0, a); string u = s.substr(a + 1, e - a - 1); size_t k = u.find('?'); r.path = u.substr(0, k); while (k != string::npos) { size_t n = u.find('&', k + 1); string p = u.substr(k + 1, n == string::npos ? n : n - k - 1); size_t q = p.find('='); if (q != string::npos) r.q[p.substr(0, q)] = unescape(p.substr(q + 1)); k = n; }
@@ -105,7 +114,8 @@ class Scanner {
   int run() {
     calibrated = cal.load(a.calib.c_str()); if (!calibrated) printf("no calibration yet (%s): scanning is off until the rig is calibrated\n", a.calib.c_str());
     expo = a.exp; if (calibrated) for (int c = 0; c < 2; c++) im[c].calibrate(cal, c); swap = a.swap || rig::word(a.scans + "/swap") == "1";
-    web.handle = [this](const Req &r) { return answer(r); }; if (!web.start(a.port, a.lan)) { fprintf(stderr, "port %d is in use\n", a.port); return 1; }
+    ctl.handle = web.handle = [this](const Req &r) { return answer(r); }; ctl.binary = true; if (!ctl.start(a.port + 1, false)) fprintf(stderr, "app channel port %d is in use\n", a.port + 1);       // the phone app's channel (this device only)
+    if (!web.start(a.port, a.lan)) { fprintf(stderr, "port %d is in use\n", a.port); return 1; }
     printf(a.lan ? "open http://localhost:%d (or this device's address from an iPad / PC: anyone on this network can)\n" : "open http://localhost:%d (this device only; --lan for other devices)\n", a.port); helper = std::thread([this] { trk::pin(trk::cores().fast_not_top, -10); work_b(); }); trk::pin(trk::cores().fast, -10); pairs.tol = 500. / a.rate;   // camera A + tracking on the fast cores (not the slow power-saving ones), camera B too
     if (!a.replay.empty()) { src = a.replay; src_pace = a.pace; pairs.lossless = a.pace <= 0; pairs.cap = a.pace <= 0 ? 8 : 30; begin(); if (!play.start(a.replay, a.pace, a.n, [this](int c, rig::Shot s) { got(c, std::move(s)); }, [this] { pairs.close(); })) { fprintf(stderr, "no recording in %s\n", a.replay.c_str()); g_quit = true; } } else { usb_rest(); puts("cameras + Nano asleep until the scan page is opened"); }
     double next = 0; while (!g_quit) { command(); rig::Shot s[2]; if (pairs.pop(s[0], s[1], 100)) frame(s); else if (playing() && state == SCAN && pairs.finished()) { end(); if (a.exit) break; }
@@ -131,7 +141,7 @@ class Scanner {
     for (auto &h : hubs) for (auto &n : rig::ls("/sys/bus/usb/devices")) if (n == h || !n.compare(0, h.size() + 1, h + ".")) put(n); }
 
  private:
-  enum State { IDLE, SCAN, FINISH, DONE }; Args a; trk::Calib cal; img::Image im[2]; Coverage cov; Web web; rig::Pairer pairs; std::unique_ptr<rig::Cam> cam[2]; rig::Nano nano; rig::Recorder rec; rig::Playback play; std::unique_ptr<trk::Tracker> tr; std::atomic<int> state{IDLE}; std::atomic<bool> swap{false}; std::atomic<int> expo{9}; bool trig = false, lasers_on = false, preview = false, calibrated = false;
+  enum State { IDLE, SCAN, FINISH, DONE }; Args a; trk::Calib cal; img::Image im[2]; Coverage cov; Web web, ctl; rig::Pairer pairs; std::unique_ptr<rig::Cam> cam[2]; rig::Nano nano; rig::Recorder rec; rig::Playback play; std::unique_ptr<trk::Tracker> tr; std::atomic<int> state{IDLE}; std::atomic<bool> swap{false}; std::atomic<int> expo{9}; bool trig = false, lasers_on = false, preview = false, calibrated = false;
   std::mutex pm; rig::Jpeg shown[2]; std::mutex cm; std::deque<std::pair<string, string>> cmds;
   // numbers for the page
   std::mutex sm; struct { bool ok = false; int lost_for = 0, matches = 0, frame = 0, n_ok = 0, n_dotf = 0, dist = -1, epoch = 0, dots[2] = {}; double speed = 0, fps = 0; T4 T; V3 c{0, 400, 0}; bool ready = false; string dotbuf; vector<std::pair<string, bool>> msg; string saved; double temp = 0; int batt = -1; } s;

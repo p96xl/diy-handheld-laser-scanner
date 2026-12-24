@@ -136,7 +136,8 @@ metrology tool: the printed frame flexes a little, which is the biggest error so
 - **One program, two platforms:** a static C++ binary (built with zig for aarch64-musl or x86_64-musl). No Android camera
   API: V4L2 directly; the Arduino through the kernel's serial driver on a laptop, or a tiny user-space CH340 driver over
   usbfs on the phone (Android kernels usually lack the driver). Busy threads pinned to the fast CPU cores. The UI is the
-  program's own small web server: a browser on the laptop, a WebView app on the phone.
+  native app on the phone (screens + OpenGL ES 3D view, talking to the engine over one local connection), the engine's
+  own small web page on a laptop (so a tablet or iPad can watch too).
 
 Full write-up with all the reasoning and numbers: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 </details>

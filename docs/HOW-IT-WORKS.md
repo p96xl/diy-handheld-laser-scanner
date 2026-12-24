@@ -143,21 +143,13 @@ underneath, like it would on a laptop.
   cameras from the kernel driver only while streaming and gives them back after. Android's app sandbox has a seccomp
   filter (it killed the first version over `accept`; the engine now uses `accept4` and turns any other blocked call into
   an error instead of a crash). Cost: about 2x the CPU of the kernel driver while the cameras run.
-- **UI:** the program serves its own web page (status, live voxels, previews, controls, past scans). The Android app is
-  a WebView on `localhost` that starts and stops the program through `su`. By default it's only reachable from the
-  device itself; `--lan` opens it to the network (anyone there could then switch the lasers, hence off by default).
-
-## Speed and battery
-
-Measured on a Nothing Phone 2 (Snapdragon 8+ Gen 1), 4½-minute scan, 13 373 frames:
-
-| | |
-|---|---|
-| Image step per camera image | 1.4 ms (fastest core), 2.0 ms (fast core), **8 ms (slow core)** |
-| Tracking per dot frame | 0.15 ms median, worst ~7 ms |
-| Cleanup while scanning | ~70-90 ms each, on its own core |
-| Final cleanup after Stop | 2.3 s (was 20 s before the solver work) |
-
+- **UI, phone:** a native Android app (Java screens, point cloud on the GPU with OpenGL ES 2, drawn only when something
+  changes). The engine stays a separate process (root where available: kernel camera driver and USB sleep; otherwise the
+  app's own child), started once when the app opens and kept while it's open, so moving between screens is instant.
+  They talk over one long-lived local TCP connection on port 8766 with framed binary answers (no HTTP, no browser).
+  Only the calibration screen is a page, shown inside the app.
+- **UI, laptop:** the engine's small web page on port 8765 (status, live voxels, previews, controls, past scans,
+  calibration), localhost only unless `--lan`, so an iPad or another computer can watch.
 - Phones mix slow power-saving cores with fast ones, and the same image takes 6× longer on a slow core. The two busy
   threads are pinned to the fast cores, the background cleanup to fast cores other than the top one, everything else
   is left to Android.
