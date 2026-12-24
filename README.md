@@ -186,8 +186,26 @@ The whole process, with pictures and wiring, is in **[docs/BUILD.md](docs/BUILD.
 5. **Calibrate** in the app (or on the scan page in laptop mode): show the [board](docs/calibration-board.png) on any
    screen or print it, type in its measured width, and move the rig around it for a couple of minutes. No PC needed.
    (The PC tool `tools/stereocal.py` still works too.)
-6. **Laptop mode:** `native/laptop.sh` and open http://localhost:8765. **Phone mode:** run `native/phone/install.sh` (any phone; with
-   root it also installs the slightly more efficient rooted engine). "3D Scanner" appears in the app drawer.
+6. **Focus the lasers** with **Laser check** in the app: rig square to a light wall at 40 cm, turn each laser's focus
+   until the width bottoms out. On the test bracket this one step took the noise along a laser line from 0.23 to 0.16 mm and made the round
+   rods about 2.5x rounder.
+7. **Phone mode:** download the app (below) and install it; "3D Scanner" appears in the app drawer. No root needed.
+   **Laptop mode:** `native/laptop.sh` and open http://localhost:8765.
+
+### Download the phone app
+
+**[Latest release → 3d-scanner-x.y.apk](https://github.com/p96xl/diy-handheld-laser-scanner/releases/latest)**
+(Android 10 or newer, 64-bit ARM: practically every phone from the last five years).
+
+1. Download the `.apk` on the phone and open it. Android asks to allow installs from your browser or file app the
+   first time: allow it for that app.
+2. Open **3D Scanner**, plug the rig in through the hub, and allow camera access and the USB devices (tick "always").
+3. **Calibrate** once (menu → Calibrate), then **Laser check**, then scan.
+
+The same release has **`trigger_nano.hex`**, the Nano firmware, if you'd rather flash it than build it
+(`avrdude -p m328p -c arduino -P /dev/ttyUSB0 -b 57600 -U flash:w:trigger_nano.hex` on a PC; a rooted phone can use
+`native/nanoflash.cpp`). Building it yourself from source works too: `native/phone/install.sh` (it also installs the
+slightly more efficient rooted engine when the phone has root).
 
 <details>
 <summary><b>Wiring at a glance</b></summary>
