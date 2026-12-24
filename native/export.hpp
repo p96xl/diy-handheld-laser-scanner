@@ -153,7 +153,8 @@ inline Mesh tsdf(const vector<Frame> &frames, double v, const std::function<void
     for (int it = 0; it < 6; it++) { double lam = it % 2 ? -.53 : .5; vector<float> nvx = m.v; for (size_t i = 0; i < nv; i++) { if (nb[i].empty()) continue; double c[3] = {0, 0, 0}; for (auto j : nb[i]) for (int d = 0; d < 3; d++) c[d] += m.v[3 * j + d]; for (int d = 0; d < 3; d++) nvx[3 * i + d] = (float)(m.v[3 * i + d] + lam * (c[d] / nb[i].size() - m.v[3 * i + d])); } m.v.swap(nvx); } }
   Mesh clean = m; { size_t nv = m.v.size() / 3; if (nv) { vector<uint32_t> par(nv); for (size_t i = 0; i < nv; i++) par[i] = i; auto root = [&](uint32_t i) { while (par[i] != i) i = par[i] = par[par[i]]; return i; };
       for (size_t i = 0; i < m.f.size(); i += 3) { uint32_t a = root(m.f[i]), b = root(m.f[i + 1]); par[b] = a; par[root(m.f[i + 2])] = a; } vector<uint32_t> sz(nv, 0); for (size_t i = 0; i < m.f.size(); i += 3) sz[root(m.f[i])]++; uint32_t big = *std::max_element(sz.begin(), sz.end());
-      vector<int64_t> map(nv, -1); clean.v.clear(); clean.f.clear(); for (size_t i = 0; i < m.f.size(); i += 3) { if (sz[root(m.f[i])] * 200 < big) continue; for (int a = 0; a < 3; a++) { uint32_t j = m.f[i + a]; if (map[j] < 0) { map[j] = clean.v.size() / 3; clean.v.insert(clean.v.end(), {m.v[3 * j], m.v[3 * j + 1], m.v[3 * j + 2]}); } clean.f.push_back(map[j]); } } } }
+      (void)big; const uint32_t min_piece = 60;    // only truly tiny scraps (~17 mm2) go: a relative cut would drop real isolated details on big scans
+      vector<int64_t> map(nv, -1); clean.v.clear(); clean.f.clear(); for (size_t i = 0; i < m.f.size(); i += 3) { if (sz[root(m.f[i])] < min_piece) continue; for (int a = 0; a < 3; a++) { uint32_t j = m.f[i + a]; if (map[j] < 0) { map[j] = clean.v.size() / 3; clean.v.insert(clean.v.end(), {m.v[3 * j], m.v[3 * j + 1], m.v[3 * j + 2]}); } clean.f.push_back(map[j]); } } } }
   if (progress) progress(1); return clean; }
 
 inline string mesh_ply(const Mesh &m) {
