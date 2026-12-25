@@ -1,5 +1,5 @@
 // Image step: JPEG (gray only) -> retro dots, or -> rectified laser lines. Same results as dottrack.detect_dots and
-// realscan.Stereo.rect + laser_peaks; dark areas are skipped. One Image per camera; not thread safe, use one each.
+// realscan.Stereo.rect + laser_peaks (except the line centre: wider here, see centre()); dark areas are skipped. One Image per camera; not thread safe, use one each.
 #pragma once
 #include <csetjmp>
 #include <cstdio>
@@ -87,12 +87,23 @@ class Image {
       o[x] = (v + 512) >> 10; mx = std::max<int>(mx, o[x]); }
     return mx; }
 
-  void row_peaks(int y) {                                         // 5-tap blur, local maxima over 9 px, centroid over 5 px, one per 12 px
+  // Sub-pixel centre of the line around the (blurred) local maximum x: brightness-weighted centre over the whole peak, out to
+  // the dark valley on each side (at most 8 px: a 17 px window). A wide window averages out pixel and JPEG noise and speckle;
+  // stopping at the valleys keeps a second line (fast mode) or a neighbouring edge out. Tested on recorded scans: noise within
+  // a line 0.215 -> 0.136 mm on glossy white Lego, 0.172 -> 0.13 mm on the bracket, surface not moved (< 0.03 mm), same size.
+  // Using only the brightest 3 px (to dodge the glow in white plastic) was worse: 0.33 mm.
+  static float centre(const uint8_t *z, int x) {
+    const int KM = 8; int lo = 0, hi = 0;
+    while (lo < KM && x - lo - 1 >= 0 && z[x - lo - 1] <= z[x - lo]) lo++;
+    while (hi < KM && x + hi + 1 < W && z[x + hi + 1] <= z[x + hi]) hi++;
+    int mn = std::max(z[x - lo], z[x + hi]); double s = 0, m = 0; for (int k = -lo; k <= hi; k++) { int t = z[x + k] - mn; if (t > 0) { s += t; m += t * k; } }
+    return x + m / std::max(s, 1e-6); }
+  void row_peaks(int y) {                                         // 5-tap blur, local maxima over 9 px, centre out to the valleys (centre()), one per 12 px
     const uint8_t *q = &r[y * W]; uint8_t buf[W + 16] = {}, *z = buf + 8; const int TH = par.LASER; auto R = [&](int x) { return (int)q[x < 0 ? -x : x >= W ? 2 * W - 2 - x : x]; };
     for (int x = 2; x < W - 2; x++) z[x] = (q[x - 2] + 4 * q[x - 1] + 6 * q[x] + 4 * q[x + 1] + q[x + 2] + 8) >> 4; for (int x : {0, 1, W - 2, W - 1}) z[x] = (R(x - 2) + 4 * R(x - 1) + 6 * R(x) + 4 * R(x + 1) + R(x + 2) + 8) >> 4;
     float p[256]; int v[256], n = 0;
     for (int bx = 0; bx < W; bx += 16) { if (max16(z + bx) < TH) continue; for (int x = std::max(bx, 2); x < std::min(bx + 16, W - 2) && n < 256; x++) { int c = z[x]; if (c < TH) continue; bool top = true; for (int k = -4; k <= 4; k++) top &= z[x + k] <= c; if (!top) continue;
-      int mn = 255; for (int k = -2; k <= 2; k++) mn = std::min<int>(mn, z[x + k]); double s = 0, m = 0; for (int k = -2; k <= 2; k++) { int t = z[x + k] - mn; s += t; m += t * k; } p[n] = x + m / std::max(s, 1e-6); v[n++] = c; } }
+      p[n] = centre(z, x); v[n++] = c; } }
     bool close[256]; for (int i = 0; i < n; i++) close[i] = i + 1 < n && p[i + 1] - p[i] < 12;
     for (int i = 0; i < n; i++) { if (!close[i]) { peaks.push_back({p[i], (float)y}); continue; } if (v[i + 1] <= v[i]) { p[i + 1] = p[i]; v[i + 1] = v[i]; } } }
 };

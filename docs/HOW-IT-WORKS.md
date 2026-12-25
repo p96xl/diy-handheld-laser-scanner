@@ -59,7 +59,11 @@ triangulate the dots for tracking.
   Centre = intensity-weighted centroid.
 - **Laser:** rectification maps (OpenCV-equivalent, fixed-point bilinear) are applied only to 16-px row blocks whose
   source area has light in it (most of the image is black). Per row: 5-tap blur, local maxima over ±4 px above
-  threshold, 5-px centroid, one peak per 12 px.
+  threshold, one peak per 12 px. The sub-pixel centre is the brightness-weighted centre of the whole peak, out to the
+  dark valley on each side (at most ±8 px). The wide window averages out pixel noise, JPEG blocks and laser speckle, and
+  stopping at the valleys keeps a second line (fast mode) out. Against the old 5-px centroid, on the same recordings:
+  noise within a line 0.215 → 0.136 mm on glossy white Lego, 0.172 → 0.13 mm on the bracket; the surface doesn't move
+  (< 0.03 mm). Using only the brightest 3 px, to dodge the glow inside white plastic, was worse (0.33 mm).
 
 ## Stereo
 
